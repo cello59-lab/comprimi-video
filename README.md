@@ -30,6 +30,10 @@ dal menu principale (☰ → Lingua / Language).
 - **Ridimensiona e limita gli fps** solo verso il basso; la risoluzione conta il lato corto,
   quindi un video verticale del telefono a «720p» diventa 720×1280.
 - **Taglia via delle parti** prima di comprimere, con anteprima del risultato.
+- **Sceglie le tracce audio e i sottotitoli** da tenere: per lingua (es. solo `ita, eng`)
+  per tutti i file, oppure a mano per un singolo file. I sottotitoli di testo finiscono
+  nell'MP4; con quelli a immagine (PGS dei Blu-ray, VobSub dei DVD) il risultato è un MKV.
+- **Capovolge in orizzontale** (immagine specchiata) i video che ne hanno bisogno.
 - **Lavora in serie** su più file o su intere cartelle, anche trascinandoli nella finestra
   o con «Apri con» dal gestore dei file.
 - **Sistema l'audio da solo**: lo copia così com'è, oppure lo ricodifica in AAC
@@ -89,6 +93,8 @@ comprimi-video --rileva                      # schede video ed encoder funzionan
 comprimi-video --cli video.mp4               # comprime senza aprire la finestra
 comprimi-video --cli --codec av1 --risoluzione 1080 --fps 30 ~/Video/gara/
 comprimi-video --cli --taglia 0:00-0:30 --taglia 9:10-9:50 partita.mp4
+comprimi-video --cli --tracce-audio ita,eng --sottotitoli ita film.mkv
+comprimi-video --cli --capovolgi video.mp4   # immagine specchiata
 comprimi-video --cli --encoder libx265 video.mp4   # forza un encoder
 comprimi-video --aiuto                       # tutte le opzioni
 ```

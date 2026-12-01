@@ -98,36 +98,42 @@ pub fn durata_tagliata(tagli: &[Taglio], durata: f64) -> f64 {
     }
 }
 
-/// filter_complex che tiene solo le parti indicate e le unisce; esce su [vo] (e [ac]).
-pub fn filtro_con_tagli(tenute: &[(f64, Option<f64>)], con_audio: bool, filtro_video: &str) -> String {
+/// filter_complex che tiene solo le parti indicate e le unisce; esce su [vo] e su
+/// [ac0], [ac1]… una per ogni traccia audio indicata (indici fra le tracce audio).
+pub fn filtro_con_tagli(tenute: &[(f64, Option<f64>)], audio: &[usize], filtro_video: &str) -> String {
     let k = tenute.len();
     let mut p: Vec<String> = Vec::new();
     if k > 1 {
         let uscite: String = (0..k).map(|i| format!("[vs{i}]")).collect();
         p.push(format!("[0:v:0]split={k}{uscite}"));
-        if con_audio {
-            let uscite: String = (0..k).map(|i| format!("[as{i}]")).collect();
-            p.push(format!("[0:a:0]asplit={k}{uscite}"));
+        for (j, n) in audio.iter().enumerate() {
+            let uscite: String = (0..k).map(|i| format!("[as{j}_{i}]")).collect();
+            p.push(format!("[0:a:{n}]asplit={k}{uscite}"));
         }
     }
     for (i, (a, b)) in tenute.iter().enumerate() {
         let vin = if k > 1 { format!("[vs{i}]") } else { "[0:v:0]".into() };
-        let ain = if k > 1 { format!("[as{i}]") } else { "[0:a:0]".into() };
         let mut lim = format!("start={a:.3}");
         if let Some(b) = b {
             lim += &format!(":end={b:.3}");
         }
         p.push(format!("{vin}trim={lim},setpts=PTS-STARTPTS[v{i}]"));
-        if con_audio {
-            p.push(format!("{ain}atrim={lim},asetpts=PTS-STARTPTS[a{i}]"));
+        for (j, n) in audio.iter().enumerate() {
+            let ain = if k > 1 { format!("[as{j}_{i}]") } else { format!("[0:a:{n}]") };
+            p.push(format!("{ain}atrim={lim},asetpts=PTS-STARTPTS[a{j}_{i}]"));
         }
     }
     let ingressi: String = (0..k)
-        .map(|i| if con_audio { format!("[v{i}][a{i}]") } else { format!("[v{i}]") })
+        .map(|i| {
+            let mut s = format!("[v{i}]");
+            for j in 0..audio.len() {
+                s += &format!("[a{j}_{i}]");
+            }
+            s
+        })
         .collect();
-    let a = if con_audio { 1 } else { 0 };
-    let ac = if con_audio { "[ac]" } else { "" };
-    p.push(format!("{ingressi}concat=n={k}:v=1:a={a}[vc]{ac}"));
+    let uscite_audio: String = (0..audio.len()).map(|j| format!("[ac{j}]")).collect();
+    p.push(format!("{ingressi}concat=n={k}:v=1:a={}[vc]{uscite_audio}", audio.len()));
     p.push(format!("[vc]{filtro_video}[vo]"));
     p.join(";")
 }
@@ -174,17 +180,26 @@ mod test {
 
     #[test]
     fn filtro() {
-        let f = filtro_con_tagli(&[(0.0, Some(10.0)), (20.0, None)], true, "format=yuv420p");
+        let f = filtro_con_tagli(&[(0.0, Some(10.0)), (20.0, None)], &[0], "format=yuv420p");
         assert_eq!(
             f,
-            "[0:v:0]split=2[vs0][vs1];[0:a:0]asplit=2[as0][as1];\
+            "[0:v:0]split=2[vs0][vs1];[0:a:0]asplit=2[as0_0][as0_1];\
              [vs0]trim=start=0.000:end=10.000,setpts=PTS-STARTPTS[v0];\
-             [as0]atrim=start=0.000:end=10.000,asetpts=PTS-STARTPTS[a0];\
+             [as0_0]atrim=start=0.000:end=10.000,asetpts=PTS-STARTPTS[a0_0];\
              [vs1]trim=start=20.000,setpts=PTS-STARTPTS[v1];\
-             [as1]atrim=start=20.000,asetpts=PTS-STARTPTS[a1];\
-             [v0][a0][v1][a1]concat=n=2:v=1:a=1[vc][ac];[vc]format=yuv420p[vo]"
+             [as0_1]atrim=start=20.000,asetpts=PTS-STARTPTS[a0_1];\
+             [v0][a0_0][v1][a0_1]concat=n=2:v=1:a=1[vc][ac0];[vc]format=yuv420p[vo]"
         );
-        let f = filtro_con_tagli(&[(5.0, None)], false, "x");
+        // due tracce audio (la 1 e la 2 dell'originale), una parte sola
+        let f = filtro_con_tagli(&[(5.0, None)], &[1, 2], "x");
+        assert_eq!(
+            f,
+            "[0:v:0]trim=start=5.000,setpts=PTS-STARTPTS[v0];\
+             [0:a:1]atrim=start=5.000,asetpts=PTS-STARTPTS[a0_0];\
+             [0:a:2]atrim=start=5.000,asetpts=PTS-STARTPTS[a1_0];\
+             [v0][a0_0][a1_0]concat=n=1:v=1:a=2[vc][ac0][ac1];[vc]x[vo]"
+        );
+        let f = filtro_con_tagli(&[(5.0, None)], &[], "x");
         assert_eq!(f, "[0:v:0]trim=start=5.000,setpts=PTS-STARTPTS[v0];[v0]concat=n=1:v=1:a=0[vc];[vc]x[vo]");
     }
 }

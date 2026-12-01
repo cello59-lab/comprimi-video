@@ -2,10 +2,11 @@
 
 mod hardware;
 mod taglio;
+mod tracce;
 
 use crate::encoder::{Codec, Famiglia};
 use crate::i18n::{self, da_tradurre, t, tf};
-use crate::lavoro::{self, Audio, Backend, Fine, InfoVideo, Opzioni};
+use crate::lavoro::{self, Audio, Backend, Fine, InfoVideo, Opzioni, Regola};
 use crate::rileva::{self, Esito, Rilevamento};
 use crate::tempo::{self, Taglio};
 use adw::prelude::*;
@@ -26,6 +27,8 @@ pub const VERSIONE: &str = env!("CARGO_PKG_VERSION");
 const RISOLUZIONI: &[&str] = &[da_tradurre("Originale"), "2160p", "1440p", "1080p", "900p", "720p", "576p", "480p", "360p"];
 const FPS_LIMITI: &[&str] = &[da_tradurre("Nessun limite"), "60", "50", "30", "25", "24"];
 const AUDIO: &[&str] = &[da_tradurre("Copia (senza ricodifica)"), da_tradurre("Ricodifica AAC 128k")];
+const TRACCE_AUDIO: &[&str] = &[da_tradurre("Tutte"), da_tradurre("Solo la prima"), da_tradurre("Solo le lingue scelte")];
+const SOTTOTITOLI: &[&str] = &[da_tradurre("Nessuno"), da_tradurre("Tutti"), da_tradurre("Solo le lingue scelte")];
 const SEPARATORI: &[(&str, &str)] = &[
     (da_tradurre("Trattino (-)"), "-"),
     (da_tradurre("Spazio"), " "),
@@ -116,12 +119,14 @@ fn id_backend(b: &Backend) -> String {
 pub struct Voce {
     pub info: InfoVideo,
     pub tagli: RefCell<Vec<Taglio>>,
+    pub scelta: RefCell<tracce::SceltaFile>,
     fatto: Cell<bool>,
     row: adw::ActionRow,
     stato: gtk::Label,
     barra: gtk::ProgressBar,
     btn: gtk::Button,
     btn_taglia: gtk::Button,
+    btn_tracce: gtk::Button,
     base_sub: String,
 }
 
@@ -138,6 +143,11 @@ impl Voce {
             let tolti = tempo::durata_tagliata(&tagli, self.info.durata);
             let parola = if n == 1 { t("taglio") } else { t("tagli") };
             sub += &format!(" · ✂ {n} {parola} (−{})", tempo::fmt_t(tolti));
+        }
+        let scelta = self.scelta.borrow().riassunto();
+        if !scelta.is_empty() {
+            sub += " · ";
+            sub += &scelta;
         }
         self.row.set_subtitle(&sub);
     }
@@ -181,6 +191,10 @@ pub struct Finestra {
     row_encoder: adw::ComboRow,
     row_q: adw::SpinRow,
     row_audio: adw::ComboRow,
+    row_tracce: adw::ComboRow,
+    row_lingue_audio: adw::EntryRow,
+    row_sott: adw::ComboRow,
+    row_lingue_sott: adw::EntryRow,
     row_pref: adw::EntryRow,
     row_sep: adw::ComboRow,
     row_out: adw::ActionRow,
@@ -402,6 +416,26 @@ impl Finestra {
         row_q.set_subtitle(t("Più basso = qualità migliore e file più grande"));
         row_q.set_value(cfg.get("q").and_then(|v| v.as_f64()).unwrap_or(32.0));
         let row_audio = combo("Audio", None, AUDIO, &cfg_testo(&cfg, "audio", AUDIO[0]), 0);
+        let row_tracce = combo(
+            t("Tracce audio"),
+            Some(t("Per scegliere le tracce di un solo file usa il pulsante accanto al file")),
+            TRACCE_AUDIO,
+            &cfg_testo(&cfg, "tracce_audio", TRACCE_AUDIO[0]),
+            0,
+        );
+        let row_lingue_audio = adw::EntryRow::builder().title(t("Lingue audio da tenere (es. ita, eng)")).build();
+        row_lingue_audio.set_text(&cfg_testo(&cfg, "lingue_audio", "ita"));
+        let row_sott = combo(
+            t("Sottotitoli"),
+            Some(t("Quelli a immagine (PGS, VobSub) richiedono un file MKV")),
+            SOTTOTITOLI,
+            &cfg_testo(&cfg, "sottotitoli", SOTTOTITOLI[0]),
+            0,
+        );
+        let row_lingue_sott = adw::EntryRow::builder().title(t("Lingue dei sottotitoli da tenere (es. ita)")).build();
+        row_lingue_sott.set_text(&cfg_testo(&cfg, "lingue_sott", "ita"));
+        row_lingue_audio.set_visible(row_tracce.selected() == 2);
+        row_lingue_sott.set_visible(row_sott.selected() == 2);
         let row_pref = adw::EntryRow::builder().title(t("Prefisso dei file di output")).build();
         row_pref.set_text(&cfg_testo(&cfg, "prefisso", "Znew_"));
         let nomi_sep: Vec<&str> = SEPARATORI.iter().map(|(n, _)| *n).collect();
@@ -422,6 +456,10 @@ impl Finestra {
         }
         gruppo.add(&row_q);
         gruppo.add(&row_audio);
+        gruppo.add(&row_tracce);
+        gruppo.add(&row_lingue_audio);
+        gruppo.add(&row_sott);
+        gruppo.add(&row_lingue_sott);
         gruppo.add(&row_pref);
         gruppo.add(&row_sep);
         gruppo.add(&row_out);
@@ -496,6 +534,10 @@ impl Finestra {
             row_encoder,
             row_q,
             row_audio,
+            row_tracce,
+            row_lingue_audio,
+            row_sott,
+            row_lingue_sott,
             row_pref,
             row_sep,
             row_out,
@@ -552,6 +594,20 @@ impl Finestra {
         f.row_q.connect_value_notify(move |_| c.salva());
         let c = f.clone();
         f.row_pref.connect_changed(move |_| c.salva());
+        let c = f.clone();
+        f.row_tracce.connect_selected_notify(move |r| {
+            c.row_lingue_audio.set_visible(r.selected() == 2);
+            c.salva();
+        });
+        let c = f.clone();
+        f.row_sott.connect_selected_notify(move |r| {
+            c.row_lingue_sott.set_visible(r.selected() == 2);
+            c.salva();
+        });
+        for r in [&f.row_lingue_audio, &f.row_lingue_sott] {
+            let c = f.clone();
+            r.connect_changed(move |_| c.salva());
+        }
 
         // trascinamento di file e cartelle
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
@@ -656,12 +712,12 @@ impl Finestra {
         let Some(app) = self.win.application().and_downcast::<adw::Application>() else { return };
         self.salva();
         i18n::imposta(nuova);
-        let voci: Vec<(InfoVideo, Vec<Taglio>, bool)> = self
+        let voci: Vec<(InfoVideo, Vec<Taglio>, tracce::SceltaFile, bool)> = self
             .stato
             .borrow()
             .voci
             .iter()
-            .map(|v| (v.info.clone(), v.tagli.borrow().clone(), v.fatto.get()))
+            .map(|v| (v.info.clone(), v.tagli.borrow().clone(), v.scelta.borrow().clone(), v.fatto.get()))
             .collect();
         FINESTRA.with(|c| *c.borrow_mut() = None);
         let n = finestra(&app);
@@ -669,9 +725,10 @@ impl Finestra {
         if self.win.is_maximized() {
             n.win.maximize();
         }
-        for (info, tagli, fatto) in voci {
+        for (info, tagli, scelta, fatto) in voci {
             if let Some(v) = n.aggiungi_voce(info) {
                 *v.tagli.borrow_mut() = tagli;
+                *v.scelta.borrow_mut() = scelta;
                 v.aggiorna_sottotitolo();
                 if fatto {
                     v.fatto.set(true);
@@ -942,6 +999,12 @@ impl Finestra {
             base_sub += &format!(" · {}", tempo::fmt_t(info.durata));
         }
         base_sub += &format!(" · {}", lavoro::umano(info.dimensione));
+        if info.tracce_audio.len() > 1 {
+            base_sub += &tf(" · {} tracce audio", &[&info.tracce_audio.len()]);
+        }
+        if !info.sottotitoli.is_empty() {
+            base_sub += &tf(" · {} sottotitoli", &[&info.sottotitoli.len()]);
+        }
 
         let nome = info.percorso.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let row = adw::ActionRow::builder()
@@ -954,21 +1017,28 @@ impl Finestra {
         let stato = gtk::Label::new(Some(t("In attesa")));
         stato.add_css_class("dim-label");
         let btn_taglia = pulsante_icona("edit-cut-symbolic", t("Taglia via delle parti del video prima della compressione"));
+        let btn_tracce = pulsante_icona(
+            "emblem-system-symbolic",
+            t("Tracce audio, sottotitoli e capovolgimento di questo file"),
+        );
         let btn = pulsante_icona("user-trash-symbolic", t("Rimuovi dalla lista"));
         row.add_suffix(&barra);
         row.add_suffix(&stato);
+        row.add_suffix(&btn_tracce);
         row.add_suffix(&btn_taglia);
         row.add_suffix(&btn);
 
         let voce = Rc::new(Voce {
             info,
             tagli: RefCell::new(vec![]),
+            scelta: RefCell::new(tracce::SceltaFile::default()),
             fatto: Cell::new(false),
             row,
             stato,
             barra,
             btn,
             btn_taglia,
+            btn_tracce,
             base_sub,
         });
         let c = self.clone();
@@ -980,6 +1050,14 @@ impl Finestra {
             if !c.stato.borrow().in_corso {
                 let v2 = v.clone();
                 taglio::apri(&c.win, v.clone(), Rc::new(move || v2.aggiorna_sottotitolo()));
+            }
+        });
+        let c = self.clone();
+        let v = voce.clone();
+        voce.btn_tracce.connect_clicked(move |_| {
+            if !c.stato.borrow().in_corso {
+                let v2 = v.clone();
+                tracce::apri(&c.win, v.clone(), c.opzioni(), Rc::new(move || v2.aggiorna_sottotitolo()));
             }
         });
         self.lista.append(&voce.row);
@@ -1018,6 +1096,7 @@ impl Finestra {
         for v in &self.stato.borrow().voci {
             v.btn.set_sensitive(!in_corso);
             v.btn_taglia.set_sensitive(!in_corso);
+            v.btn_tracce.set_sensitive(!in_corso);
         }
         self.btn_start.set_sensitive(!in_corso);
         self.btn_stop.set_sensitive(in_corso);
@@ -1040,6 +1119,17 @@ impl Finestra {
             prefisso: self.row_pref.text().to_string(),
             separatore: SEPARATORI.iter().find(|(n, _)| *n == sep).map_or("-", |(_, s)| s).to_string(),
             cartella: self.stato.borrow().outdir.clone(),
+            tracce_audio: match self.row_tracce.selected() {
+                1 => Regola::Indici(vec![0]),
+                2 => Regola::da_testo(&self.row_lingue_audio.text()),
+                _ => Regola::Tutte,
+            },
+            sottotitoli: match self.row_sott.selected() {
+                1 => Regola::Tutte,
+                2 => Regola::da_testo(&self.row_lingue_sott.text()),
+                _ => Regola::Nessuna,
+            },
+            capovolgi: false,
         }
     }
 
@@ -1072,10 +1162,12 @@ impl Finestra {
         self.blocca(true);
         self.log(&format!("Encoder: {}", b.descrizione));
 
-        let elenco: Vec<(InfoVideo, Vec<Taglio>)> =
-            lavori.iter().map(|v| (v.info.clone(), v.tagli.borrow().clone())).collect();
+        let elenco: Vec<(InfoVideo, Vec<Taglio>, Opzioni)> = lavori
+            .iter()
+            .map(|v| (v.info.clone(), v.tagli.borrow().clone(), v.scelta.borrow().applica(&opzioni)))
+            .collect();
         let (tx, rx) = async_channel::unbounded::<Msg>();
-        std::thread::spawn(move || lavora(elenco, opzioni, b, ff.percorso, stop, tx));
+        std::thread::spawn(move || lavora(elenco, b, ff.percorso, stop, tx));
 
         let c = self.clone();
         glib::spawn_future_local(async move {
@@ -1156,6 +1248,10 @@ impl Finestra {
         m.insert("encoder".into(), s.encoder_scelto.clone().into());
         m.insert("q".into(), (self.row_q.value() as i64).into());
         m.insert("audio".into(), scelta(&self.row_audio, AUDIO).into());
+        m.insert("tracce_audio".into(), scelta(&self.row_tracce, TRACCE_AUDIO).into());
+        m.insert("lingue_audio".into(), self.row_lingue_audio.text().to_string().into());
+        m.insert("sottotitoli".into(), scelta(&self.row_sott, SOTTOTITOLI).into());
+        m.insert("lingue_sott".into(), self.row_lingue_sott.text().to_string().into());
         m.insert("prefisso".into(), self.row_pref.text().to_string().into());
         m.insert("sep".into(), scelta(&self.row_sep, &nomi_sep).into());
         m.insert("outdir".into(), testo(&s.outdir).into());
@@ -1167,8 +1263,7 @@ impl Finestra {
 // ------------------------------------------------------------------ thread di lavoro
 
 fn lavora(
-    lavori: Vec<(InfoVideo, Vec<Taglio>)>,
-    o: Opzioni,
+    lavori: Vec<(InfoVideo, Vec<Taglio>, Opzioni)>,
     b: Backend,
     ffmpeg: String,
     stop: Arc<AtomicBool>,
@@ -1179,7 +1274,7 @@ fn lavora(
     };
     let n = lavori.len() as f64;
     let mut fatti = 0;
-    for (i, (info, tagli)) in lavori.into_iter().enumerate() {
+    for (i, (info, tagli, o)) in lavori.into_iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             break;
         }

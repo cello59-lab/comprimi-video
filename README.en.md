@@ -30,6 +30,10 @@ it follows the system language and can be changed from the main menu (☰ → Li
 - **Resizes and limits the frame rate**, only downwards; the resolution is based on the short side,
   so a vertical phone video at "720p" becomes 720×1280.
 - **Cuts parts out** before compressing, with a preview of the result.
+- **Chooses the audio tracks and subtitles** to keep: by language (e.g. only `eng, ita`)
+  for every file, or by hand for a single file. Text subtitles go into the MP4; with
+  image-based ones (Blu-ray PGS, DVD VobSub) the result is an MKV.
+- **Flips horizontally** (mirrored image) the videos that need it.
 - **Works in batches** on many files or whole folders, also by dragging them into the window
   or with "Open with" from the file manager.
 - **Takes care of the audio**: it copies it as it is, or re-encodes it to AAC
@@ -89,6 +93,8 @@ comprimi-video --detect                      # graphics cards and working encode
 comprimi-video --cli video.mp4               # compresses without opening the window
 comprimi-video --cli --codec av1 --resolution 1080 --fps 30 ~/Videos/match/
 comprimi-video --cli --cut 0:00-0:30 --cut 9:10-9:50 game.mp4
+comprimi-video --cli --audio-tracks eng,ita --subtitles eng film.mkv
+comprimi-video --cli --flip video.mp4         # mirrored image
 comprimi-video --cli --encoder libx265 video.mp4   # forces an encoder
 comprimi-video --help                        # all the options
 ```

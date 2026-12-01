@@ -23,8 +23,119 @@ pub struct InfoVideo {
     pub durata: f64,
     pub fps: f64,
     pub dimensione: u64,
-    /// Codec del primo flusso audio, se c'è
-    pub audio: Option<String>,
+    pub tracce_audio: Vec<Traccia>,
+    pub sottotitoli: Vec<Traccia>,
+}
+
+/// Una traccia audio o di sottotitoli. `indice` conta solo le tracce dello stesso tipo
+/// (0 = prima traccia audio), come in `-map 0:a:0`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Traccia {
+    pub indice: usize,
+    pub codec: String,
+    /// Codice di tre lettere come lo scrive il file (ita, eng…); None se manca o è «und»
+    pub lingua: Option<String>,
+    pub titolo: Option<String>,
+    pub canali: Option<u32>,
+    pub predefinita: bool,
+    pub forzata: bool,
+}
+
+impl Traccia {
+    /// «ita · AAC 5.1 · Commento» (per i menu e il log).
+    pub fn descrizione(&self) -> String {
+        let mut parti = vec![self.lingua.clone().unwrap_or_else(|| "?".into())];
+        let mut codec = nome_codec(&self.codec);
+        match self.canali {
+            Some(1) => codec += " mono",
+            Some(2) => codec += " stereo",
+            Some(6) => codec += " 5.1",
+            Some(8) => codec += " 7.1",
+            Some(n) if n > 0 => codec += &format!(" {n}ch"),
+            _ => {}
+        }
+        parti.push(codec);
+        if let Some(t) = &self.titolo {
+            parti.push(t.clone());
+        }
+        parti.join(" · ")
+    }
+
+    /// Sottotitoli a immagine (Blu-ray, DVD, DVB): in un MP4 non entrano.
+    pub fn a_immagine(&self) -> bool {
+        !matches!(self.codec.as_str(), "subrip" | "srt" | "ass" | "ssa" | "mov_text" | "webvtt" | "text")
+    }
+}
+
+fn nome_codec(c: &str) -> String {
+    match c {
+        "hdmv_pgs_subtitle" => "PGS".into(),
+        "dvd_subtitle" => "VobSub".into(),
+        "dvb_subtitle" => "DVB".into(),
+        "subrip" => "SRT".into(),
+        "mov_text" => "mov_text".into(),
+        "truehd" => "TrueHD".into(),
+        "pcm_s16le" | "pcm_s24le" | "pcm_s32le" => "PCM".into(),
+        altro => altro.to_uppercase(),
+    }
+}
+
+/// Codici di lingua: «it» e «ita» sono la stessa cosa, come «fre» e «fra», «ger» e «deu».
+fn lingua_normale(l: &str) -> String {
+    let l = l.trim().to_lowercase();
+    match l.as_str() {
+        "it" | "ita" | "italiano" | "italian" => "ita",
+        "en" | "eng" | "inglese" | "english" => "eng",
+        "fr" | "fre" | "fra" | "francese" | "french" => "fra",
+        "de" | "ger" | "deu" | "tedesco" | "german" => "deu",
+        "es" | "spa" | "spagnolo" | "spanish" => "spa",
+        "pt" | "por" | "portoghese" | "portuguese" => "por",
+        "ja" | "jpn" | "giapponese" | "japanese" => "jpn",
+        "zh" | "chi" | "zho" | "cinese" | "chinese" => "zho",
+        "nl" | "dut" | "nld" => "nld",
+        "ru" | "rus" => "rus",
+        _ => return l,
+    }
+    .into()
+}
+
+/// Quali tracce audio o di sottotitoli tenere.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Regola {
+    Tutte,
+    Nessuna,
+    /// Codici di lingua (ita, eng… oppure it, en)
+    Lingue(Vec<String>),
+    /// Tracce scelte a mano (indici fra le tracce dello stesso tipo)
+    Indici(Vec<usize>),
+}
+
+impl Regola {
+    /// «tutte», «nessuna», «prima», «ita,eng» (anche in inglese: all, none, first).
+    pub fn da_testo(s: &str) -> Regola {
+        match s.trim().to_lowercase().as_str() {
+            "tutte" | "tutti" | "all" => Regola::Tutte,
+            "nessuna" | "nessuno" | "none" | "" => Regola::Nessuna,
+            "prima" | "first" => Regola::Indici(vec![0]),
+            l => Regola::Lingue(l.split([',', ' ', ';']).filter(|x| !x.is_empty()).map(String::from).collect()),
+        }
+    }
+
+    pub fn applica(&self, tracce: &[Traccia]) -> Vec<usize> {
+        match self {
+            Regola::Tutte => tracce.iter().map(|t| t.indice).collect(),
+            Regola::Nessuna => vec![],
+            Regola::Indici(v) => tracce.iter().filter(|t| v.contains(&t.indice)).map(|t| t.indice).collect(),
+            Regola::Lingue(l) => {
+                let volute: Vec<String> = l.iter().map(|x| lingua_normale(x)).collect();
+                tracce
+                    .iter()
+                    .filter(|t| t.lingua.as_deref().is_some_and(|x| volute.contains(&lingua_normale(x))))
+                    .map(|t| t.indice)
+                    .collect()
+            }
+        }
+    }
 }
 
 impl InfoVideo {
@@ -64,8 +175,9 @@ pub fn sonda(ffprobe: &Path, percorso: &Path) -> Result<InfoVideo, String> {
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate\
-             :stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate\
+            "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,channels\
+             :stream_disposition=attached_pic,default,forced:stream_side_data=rotation\
+             :stream_tags=rotate,language,title\
              :format=duration",
             "-of",
             "json",
@@ -99,10 +211,25 @@ pub fn analizza_sonda(json: &str, percorso: &Path, dimensione: u64) -> Result<In
         f if f > 0.0 => f,
         _ => frazione(&video["r_frame_rate"]),
     };
-    let audio = flussi
-        .iter()
-        .find(|s| s["codec_type"] == "audio")
-        .map(|s| s["codec_name"].as_str().unwrap_or("?").to_string());
+    let tracce = |tipo: &str| -> Vec<Traccia> {
+        flussi
+            .iter()
+            .filter(|s| s["codec_type"] == tipo)
+            .enumerate()
+            .map(|(i, s)| {
+                let tag = |k: &str| s["tags"][k].as_str().map(str::trim).filter(|x| !x.is_empty()).map(String::from);
+                Traccia {
+                    indice: i,
+                    codec: s["codec_name"].as_str().unwrap_or("?").to_string(),
+                    lingua: tag("language").filter(|l| l != "und"),
+                    titolo: tag("title"),
+                    canali: s["channels"].as_u64().map(|c| c as u32),
+                    predefinita: s["disposition"]["default"].as_i64().unwrap_or(0) == 1,
+                    forzata: s["disposition"]["forced"].as_i64().unwrap_or(0) == 1,
+                }
+            })
+            .collect()
+    };
     Ok(InfoVideo {
         percorso: percorso.to_path_buf(),
         larghezza: if ruotato { h } else { w },
@@ -110,7 +237,8 @@ pub fn analizza_sonda(json: &str, percorso: &Path, dimensione: u64) -> Result<In
         durata: d["format"]["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0),
         fps,
         dimensione,
-        audio,
+        tracce_audio: tracce("audio"),
+        sottotitoli: tracce("subtitle"),
     })
 }
 
@@ -134,6 +262,10 @@ pub struct Opzioni {
     pub separatore: String,
     /// None = stessa cartella del file originale
     pub cartella: Option<PathBuf>,
+    pub tracce_audio: Regola,
+    pub sottotitoli: Regola,
+    /// Specchia l'immagine (sinistra ↔ destra)
+    pub capovolgi: bool,
 }
 
 impl Default for Opzioni {
@@ -146,6 +278,9 @@ impl Default for Opzioni {
             prefisso: "Znew_".into(),
             separatore: "-".into(),
             cartella: None,
+            tracce_audio: Regola::Tutte,
+            sottotitoli: Regola::Nessuna,
+            capovolgi: false,
         }
     }
 }
@@ -289,7 +424,7 @@ fn audio_compatibile_mp4(codec: &str) -> bool {
     matches!(codec, "aac" | "mp3" | "ac3" | "eac3" | "opus" | "alac" | "flac" | "mp2")
 }
 
-pub fn nome_uscita(v: &InfoVideo, o: &Opzioni, b: &Backend, risoluzione: u32) -> (PathBuf, PathBuf) {
+pub fn nome_uscita(v: &InfoVideo, o: &Opzioni, b: &Backend, risoluzione: u32, estensione: &str) -> (PathBuf, PathBuf) {
     let base = v.percorso.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let cartella = o
         .cartella
@@ -297,7 +432,7 @@ pub fn nome_uscita(v: &InfoVideo, o: &Opzioni, b: &Backend, risoluzione: u32) ->
         .unwrap_or_else(|| v.percorso.parent().map(Path::to_path_buf).unwrap_or_default());
     let sep = &o.separatore;
     let suffisso = [format!("{risoluzione}p"), b.encoder.codec.sigla().to_string(), b.sigla.clone()].join(sep);
-    let nome = format!("{}{base}{sep}{suffisso}.mp4", o.prefisso);
+    let nome = format!("{}{base}{sep}{suffisso}.{estensione}", o.prefisso);
     (cartella.join(&nome), cartella.join(format!("tmp_{nome}")))
 }
 
@@ -390,34 +525,68 @@ pub fn pianifica_con(
         note.extend(nota_encoder);
         risoluzione = cw.min(ch);
     }
+    if o.capovolgi {
+        // sui fotogrammi già ridotti, prima di passarli alla GPU: costa pochissimo
+        filtri.push("hflip".into());
+        note.push(t("↔ capovolto in orizzontale").into());
+    }
     filtri.push(b.encoder.filtro_finale().into());
     let filtro = filtri.join(",");
 
-    let (uscita, temporaneo) = nome_uscita(v, o, b, risoluzione);
+    // ---- tracce da tenere
+    let mut audio_scelte = o.tracce_audio.applica(&v.tracce_audio);
+    if audio_scelte.is_empty() && !v.tracce_audio.is_empty() && o.tracce_audio != Regola::Nessuna {
+        // nessuna traccia nelle lingue chieste: meglio la traccia principale che un video muto
+        let principale = v.tracce_audio.iter().find(|t| t.predefinita).unwrap_or(&v.tracce_audio[0]);
+        audio_scelte.push(principale.indice);
+        note.push(tf("nessuna traccia audio nelle lingue scelte: tenuta la {}", &[&principale.descrizione()]));
+    }
+    let audio_scelte: Vec<&Traccia> = v.tracce_audio.iter().filter(|t| audio_scelte.contains(&t.indice)).collect();
+    let sott_scelti = o.sottotitoli.applica(&v.sottotitoli);
+    let mut sott_scelti: Vec<&Traccia> = v.sottotitoli.iter().filter(|t| sott_scelti.contains(&t.indice)).collect();
+    if !tagli.is_empty() && !sott_scelti.is_empty() {
+        sott_scelti.clear();
+        note.push(t("con i tagli i sottotitoli non vengono inclusi (resterebbero fuori tempo)").into());
+    }
+    // i sottotitoli a immagine non entrano in un MP4: in quel caso si fa un MKV
+    let mkv = sott_scelti.iter().any(|t| t.a_immagine());
+    if mkv {
+        note.push(t("sottotitoli a immagine (PGS/VobSub): il risultato è un file MKV").into());
+    }
+
+    let (uscita, temporaneo) = nome_uscita(v, o, b, risoluzione, if mkv { "mkv" } else { "mp4" });
 
     let mut a: Vec<String> = ["-hide_banner", "-y", "-nostdin"].iter().map(|s| s.to_string()).collect();
     a.extend(b.encoder.argomenti_dispositivo(b.nodo.as_deref()));
     a.push("-i".into());
     a.push(v.percorso.to_string_lossy().into_owned());
 
-    let mut ricodifica = o.audio == Audio::Aac;
-    if let Some(c) = &v.audio {
-        if !ricodifica && !audio_compatibile_mp4(c) {
-            ricodifica = true;
-            note.push(tf("audio {} non adatto a MP4: ricodificato in AAC", &[c]));
-        }
-    }
-
     let mut durata = v.durata;
+    // ricodifica[j]: la j-esima traccia audio del risultato va ricodificata in AAC
+    let mut ricodifica: Vec<bool> = audio_scelte.iter().map(|_| o.audio == Audio::Aac).collect();
     if tagli.is_empty() {
-        a.extend(["-map", "0:V:0", "-map", "0:a?", "-vf"].iter().map(|s| s.to_string()));
+        a.extend(["-map", "0:V:0"].iter().map(|s| s.to_string()));
+        for t in &audio_scelte {
+            a.push("-map".into());
+            a.push(format!("0:a:{}", t.indice));
+        }
+        for t in &sott_scelti {
+            a.push("-map".into());
+            a.push(format!("0:s:{}", t.indice));
+        }
+        a.push("-vf".into());
         a.push(filtro);
+        for (j, t) in audio_scelte.iter().enumerate() {
+            if !ricodifica[j] && !mkv && !audio_compatibile_mp4(&t.codec) {
+                ricodifica[j] = true;
+                note.push(tf("audio {} non adatto a MP4: ricodificato in AAC", &[&t.codec]));
+            }
+        }
     } else {
         let tenute = tempo::parti_tenute(tagli, v.durata);
         if tenute.is_empty() {
             return Err(t("i tagli eliminano tutto il video").into());
         }
-        let con_audio = v.audio.is_some();
         durata = tempo::durata_dopo_tagli(tagli, v.durata);
         let n = tempo::unisci_tagli(tagli).len();
         note.push(tf(
@@ -429,32 +598,57 @@ pub fn pianifica_con(
                 &tempo::fmt_t(durata),
             ],
         ));
+        let indici: Vec<usize> = audio_scelte.iter().map(|t| t.indice).collect();
         a.push("-filter_complex".into());
-        a.push(tempo::filtro_con_tagli(&tenute, con_audio, &filtro));
+        a.push(tempo::filtro_con_tagli(&tenute, &indici, &filtro));
         a.extend(["-map", "[vo]"].iter().map(|s| s.to_string()));
-        if con_audio {
-            a.extend(["-map", "[ac]"].iter().map(|s| s.to_string()));
-            if !ricodifica {
-                ricodifica = true; // l'audio tagliato non si può copiare
-                note.push(t("con i tagli l'audio viene ricodificato in AAC").into());
-            }
+        for j in 0..indici.len() {
+            a.push("-map".into());
+            a.push(format!("[ac{j}]"));
         }
+        if !indici.is_empty() && ricodifica.iter().any(|r| !r) {
+            note.push(t("con i tagli l'audio viene ricodificato in AAC").into());
+        }
+        ricodifica.iter_mut().for_each(|r| *r = true); // l'audio tagliato non si può copiare
     }
 
     a.push("-c:v".into());
     a.push(b.encoder.nome.into());
     a.extend(b.encoder.argomenti_qualita(o.qualita));
-    if ricodifica {
+    if !ricodifica.is_empty() && ricodifica.iter().all(|r| *r) && audio_scelte.iter().all(|t| t.canali.unwrap_or(2) <= 2) {
         a.extend(["-c:a", "aac", "-b:a", "128k"].iter().map(|s| s.to_string()));
-    } else {
+    } else if ricodifica.is_empty() {
+        // nessuna traccia audio
+    } else if ricodifica.iter().all(|r| !r) {
         a.extend(["-c:a", "copy"].iter().map(|s| s.to_string()));
+    } else {
+        for (j, (r, t)) in ricodifica.iter().zip(&audio_scelte).enumerate() {
+            if *r {
+                // 128k bastano per lo stereo; un 5.1 ne vuole di più
+                let kbps = if t.canali.unwrap_or(2) > 2 { 384 } else { 128 };
+                a.extend([format!("-c:a:{j}"), "aac".into(), format!("-b:a:{j}"), format!("{kbps}k")]);
+            } else {
+                a.extend([format!("-c:a:{j}"), "copy".into()]);
+            }
+        }
+    }
+    if audio_scelte.len() > 1 {
+        // la prima traccia tenuta è quella che il lettore fa partire
+        a.extend(["-disposition:a", "0", "-disposition:a:0", "default"].iter().map(|s| s.to_string()));
+    }
+    if !sott_scelti.is_empty() {
+        // in MP4 i sottotitoli di testo diventano mov_text; in MKV restano come sono
+        a.extend(["-c:s", if mkv { "copy" } else { "mov_text" }].iter().map(|s| s.to_string()));
     }
     // niente capitoli: ffmpeg li copia in una traccia a parte e, se nell'originale l'ultimo
     // capitolo ha una fine sbagliata (succede negli MKV), il file risulta lungo quanto lui
     // (es. 21 ore per un film di 2 h 25); con i tagli sarebbero comunque fuori posto
     a.extend(["-map_chapters", "-1"].iter().map(|s| s.to_string()));
-    // faststart: il video parte subito anche in streaming e nelle anteprime dei telefoni
-    a.extend(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats"].iter().map(|s| s.to_string()));
+    if !mkv {
+        // faststart: il video parte subito anche in streaming e nelle anteprime dei telefoni
+        a.extend(["-movflags", "+faststart"].iter().map(|s| s.to_string()));
+    }
+    a.extend(["-progress", "pipe:1", "-nostats"].iter().map(|s| s.to_string()));
     a.push(temporaneo.to_string_lossy().into_owned());
 
     Ok(Piano { argomenti: a, uscita, temporaneo, risoluzione, durata, note, previste })
@@ -583,8 +777,107 @@ mod test {
             durata: 60.0,
             fps: 59.94,
             dimensione: 1000,
-            audio: audio.map(String::from),
+            tracce_audio: audio.map(|c| vec![traccia(0, c, "ita", 2)]).unwrap_or_default(),
+            sottotitoli: vec![],
         }
+    }
+
+    fn traccia(indice: usize, codec: &str, lingua: &str, canali: u32) -> Traccia {
+        Traccia {
+            indice,
+            codec: codec.into(),
+            lingua: Some(lingua.into()),
+            titolo: None,
+            canali: (canali > 0).then_some(canali),
+            predefinita: indice == 0,
+            forzata: false,
+        }
+    }
+
+    /// Un film con tre tracce audio (ita AC3 5.1, eng DTS 5.1, ita AAC commento)
+    /// e tre sottotitoli (ita SRT, eng SRT, ita PGS forzati).
+    fn film() -> InfoVideo {
+        let mut v = video(1920, 1080, None);
+        v.percorso = PathBuf::from("/video/film.mkv");
+        v.tracce_audio = vec![traccia(0, "ac3", "ita", 6), traccia(1, "dts", "eng", 6), traccia(2, "aac", "ita", 2)];
+        v.sottotitoli = vec![traccia(0, "subrip", "ita", 0), traccia(1, "subrip", "eng", 0), traccia(2, "hdmv_pgs_subtitle", "ita", 0)];
+        v
+    }
+
+    #[test]
+    fn regole_tracce() {
+        let v = film();
+        assert_eq!(Regola::Tutte.applica(&v.tracce_audio), vec![0, 1, 2]);
+        assert_eq!(Regola::Nessuna.applica(&v.tracce_audio), Vec::<usize>::new());
+        assert_eq!(Regola::da_testo("it").applica(&v.tracce_audio), vec![0, 2]);
+        assert_eq!(Regola::da_testo("ENG, ita").applica(&v.tracce_audio), vec![0, 1, 2]);
+        assert_eq!(Regola::da_testo("prima").applica(&v.tracce_audio), vec![0]);
+        assert_eq!(Regola::da_testo("all"), Regola::Tutte);
+        assert_eq!(Regola::da_testo("nessuno"), Regola::Nessuna);
+        assert_eq!(Regola::Indici(vec![1, 7]).applica(&v.sottotitoli), vec![1]);
+        assert_eq!(Regola::da_testo("fre").applica(&[Traccia { lingua: Some("fra".into()), ..traccia(0, "aac", "x", 2) }]), vec![0]);
+        assert_eq!(v.tracce_audio[1].descrizione(), "eng · DTS 5.1");
+        assert!(v.sottotitoli[2].a_immagine() && !v.sottotitoli[0].a_immagine());
+    }
+
+    #[test]
+    fn scelta_tracce() {
+        let b = backend("hevc_vaapi", "AMD");
+        // solo italiano, sottotitoli di testo italiani: MP4, AC3 copiato, SRT → mov_text
+        let o = Opzioni {
+            tracce_audio: Regola::da_testo("ita"),
+            sottotitoli: Regola::Indici(vec![0]),
+            ..Opzioni::default()
+        };
+        let p = pianifica(&film(), &[], &o, &b).unwrap();
+        let c = cmd(&p);
+        assert!(c.contains("-map 0:V:0 -map 0:a:0 -map 0:a:2 -map 0:s:0 -vf "), "{c}");
+        assert!(c.contains("-c:a copy -disposition:a 0 -disposition:a:0 default -c:s mov_text"), "{c}");
+        assert!(c.contains("-movflags +faststart"));
+        assert_eq!(p.uscita, PathBuf::from("/video/Znew_film-720p-HEVC-AMD.mp4"));
+        // DTS in MP4: si ricodifica solo lui (5.1 → 384k), l'AC3 resta copiato
+        let o = Opzioni { tracce_audio: Regola::Tutte, ..Opzioni::default() };
+        let c = cmd(&pianifica(&film(), &[], &o, &b).unwrap());
+        assert!(c.contains("-c:a:0 copy -c:a:1 aac -b:a:1 384k -c:a:2 copy"), "{c}");
+        assert!(!c.contains("-c:s") && !c.contains("0:s:"), "{c}");
+        // sottotitoli a immagine: MKV, tutto copiato, niente faststart
+        let o = Opzioni { sottotitoli: Regola::Tutte, ..Opzioni::default() };
+        let p = pianifica(&film(), &[], &o, &b).unwrap();
+        let c = cmd(&p);
+        assert!(p.uscita.ends_with("Znew_film-720p-HEVC-AMD.mkv"), "{:?}", p.uscita);
+        assert!(c.contains("-c:a copy") && c.contains("-c:s copy") && !c.contains("movflags"), "{c}");
+        assert!(c.contains("-map 0:s:0 -map 0:s:1 -map 0:s:2"), "{c}");
+        // nessuna traccia nella lingua chiesta: resta la principale, mai un video muto
+        let o = Opzioni { tracce_audio: Regola::da_testo("jpn"), ..Opzioni::default() };
+        let p = pianifica(&film(), &[], &o, &b).unwrap();
+        assert!(cmd(&p).contains("-map 0:a:0 -vf"), "{}", cmd(&p));
+        assert!(p.note.iter().any(|n| n.contains("ita · AC3 5.1")), "{:?}", p.note);
+        // audio escluso di proposito
+        let o = Opzioni { tracce_audio: Regola::Nessuna, ..Opzioni::default() };
+        let c = cmd(&pianifica(&film(), &[], &o, &b).unwrap());
+        assert!(!c.contains("0:a") && !c.contains("-c:a"), "{c}");
+    }
+
+    #[test]
+    fn tracce_con_tagli() {
+        let o = Opzioni { tracce_audio: Regola::Indici(vec![0, 1]), sottotitoli: Regola::Tutte, ..Opzioni::default() };
+        let p = pianifica(&film(), &[(10.0, 20.0)], &o, &backend("libx265", "CPU")).unwrap();
+        let c = cmd(&p);
+        assert!(c.contains("concat=n=2:v=1:a=2[vc][ac0][ac1]"), "{c}");
+        assert!(c.contains("-map [vo] -map [ac0] -map [ac1]"), "{c}");
+        assert!(c.contains("-c:a:0 aac -b:a:0 384k -c:a:1 aac -b:a:1 384k"), "{c}");
+        // i sottotitoli si tolgono, quindi niente MKV
+        assert!(!c.contains("0:s") && p.uscita.extension().unwrap() == "mp4", "{c}");
+        assert!(p.note.iter().any(|n| n.contains("sottotitoli")));
+    }
+
+    #[test]
+    fn capovolgi() {
+        let o = Opzioni { capovolgi: true, ..Opzioni::default() };
+        let p = pianifica(&video(1920, 1080, Some("aac")), &[], &o, &backend("hevc_vaapi", "AMD")).unwrap();
+        assert!(cmd(&p).contains("-vf scale=-2:720,hflip,format=nv12,hwupload"), "{}", cmd(&p));
+        let p = pianifica(&video(1920, 1080, Some("aac")), &[(1.0, 2.0)], &o, &backend("libx264", "CPU")).unwrap();
+        assert!(cmd(&p).contains("[vc]scale=-2:720,hflip,format=yuv420p[vo]"), "{}", cmd(&p));
     }
 
     fn backend(enc: &str, sigla: &str) -> Backend {
@@ -606,7 +899,7 @@ mod test {
         let p = pianifica(&video(1920, 1080, Some("aac")), &[], &Opzioni::default(), &backend("hevc_vaapi", "AMD")).unwrap();
         let c = cmd(&p);
         assert!(c.starts_with("-hide_banner -y -nostdin -vaapi_device /dev/dri/renderD128 -i /video/gara.mov"), "{c}");
-        assert!(c.contains("-map 0:V:0 -map 0:a? -vf scale=-2:720,format=nv12,hwupload -c:v hevc_vaapi -global_quality 32 -c:a copy"), "{c}");
+        assert!(c.contains("-map 0:V:0 -map 0:a:0 -vf scale=-2:720,format=nv12,hwupload -c:v hevc_vaapi -global_quality 32 -c:a copy"), "{c}");
         assert_eq!(p.uscita, PathBuf::from("/video/Znew_gara-720p-HEVC-AMD.mp4"));
         assert_eq!(p.temporaneo, PathBuf::from("/video/tmp_Znew_gara-720p-HEVC-AMD.mp4"));
         assert_eq!(p.risoluzione, 720);
@@ -728,7 +1021,7 @@ mod test {
         let p = pianifica(&video(1920, 1080, Some("aac")), &[(10.0, 20.0)], &o, &backend("hevc_vaapi", "AMD")).unwrap();
         let c = cmd(&p);
         assert!(c.contains("-filter_complex [0:v:0]split=2"), "{c}");
-        assert!(c.contains("[vc]scale=-2:720,format=nv12,hwupload[vo] -map [vo] -map [ac]"), "{c}");
+        assert!(c.contains("[vc]scale=-2:720,format=nv12,hwupload[vo] -map [vo] -map [ac0]"), "{c}");
         assert!(c.contains("-c:a aac"));
         assert!((p.durata - 50.0).abs() < 1e-9);
         assert!(p.uscita.starts_with("/uscita"));
@@ -741,14 +1034,23 @@ mod test {
             {"codec_type":"video","codec_name":"mjpeg","width":300,"height":300,"disposition":{"attached_pic":1}},
             {"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"avg_frame_rate":"30000/1001",
              "r_frame_rate":"30/1","disposition":{"attached_pic":0},"side_data_list":[{"rotation":-90}]},
-            {"codec_type":"audio","codec_name":"aac","disposition":{"attached_pic":0}}],
+            {"codec_type":"audio","codec_name":"aac","channels":2,"disposition":{"attached_pic":0,"default":1},
+             "tags":{"language":"ita"}},
+            {"codec_type":"subtitle","codec_name":"hdmv_pgs_subtitle","disposition":{"default":0,"forced":1},
+             "tags":{"language":"und"}}],
             "format":{"duration":"12.500000"}}"#;
         let v = analizza_sonda(json, Path::new("/x.mp4"), 5).unwrap();
         assert_eq!((v.larghezza, v.altezza), (1080, 1920));
         assert!(v.verticale() && v.lato_corto() == 1080);
         assert!((v.fps - 29.97).abs() < 0.01);
         assert_eq!(v.durata, 12.5);
-        assert_eq!(v.audio.as_deref(), Some("aac"));
+        assert_eq!(v.tracce_audio.len(), 1);
+        assert_eq!(v.tracce_audio[0].codec, "aac");
+        assert_eq!(v.tracce_audio[0].lingua.as_deref(), Some("ita"));
+        assert!(v.tracce_audio[0].predefinita);
+        assert_eq!(v.tracce_audio[0].canali, Some(2));
+        assert_eq!(v.sottotitoli[0].codec, "hdmv_pgs_subtitle");
+        assert!(v.sottotitoli[0].forzata && v.sottotitoli[0].lingua.is_none());
         assert!(analizza_sonda(r#"{"streams":[]}"#, Path::new("/x"), 0).is_err());
     }
 

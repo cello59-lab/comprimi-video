@@ -26,6 +26,10 @@ Compressione:
   --fps N                    limite di fotogrammi al secondo (predefinito: nessuno)
   --qualita N                15–45, più basso = migliore e più pesante (predefinito: 32)
   --audio copia|aac          copia l'audio o ricodificalo in AAC 128k (predefinito: copia)
+  --tracce-audio REGOLA      tutte | prima | lingue, es. ita,eng (predefinito: tutte)
+  --sottotitoli REGOLA       nessuno | tutti | lingue, es. ita (predefinito: nessuno);
+                             con sottotitoli PGS/VobSub il risultato è un MKV
+  --capovolgi                specchia l'immagine in orizzontale
   --uscita CARTELLA          dove salvare (predefinito: accanto all'originale)
   --prefisso TESTO           prefisso dei file prodotti (predefinito: Znew_)
   --separatore C             separatore nel suffisso (predefinito: -)
@@ -61,6 +65,10 @@ Compression:
   --fps N                    frames per second limit (default: none)
   --quality N                15–45, lower = better and bigger (default: 32)
   --audio copy|aac           copy the audio or re-encode it to AAC 128k (default: copy)
+  --audio-tracks RULE        all | first | languages, e.g. eng,ita (default: all)
+  --subtitles RULE           none | all | languages, e.g. eng (default: none);
+                             with PGS/VobSub subtitles the result is an MKV
+  --flip                     mirrors the image horizontally
   --output FOLDER            where to save (default: next to the original)
   --prefix TEXT              prefix of the produced files (default: Znew_)
   --separator C              separator in the suffix (default: -)
@@ -157,6 +165,9 @@ fn leggi_argomenti(argomenti: Vec<String>) -> Result<Option<Argomenti>, String> 
                     v => return Err(tf("audio non valido: {} (copia o aac)", &[&v])),
                 }
             }
+            "--tracce-audio" | "--audio-tracks" => a.opzioni.tracce_audio = lavoro::Regola::da_testo(&valore(&arg)?),
+            "--sottotitoli" | "--subtitles" => a.opzioni.sottotitoli = lavoro::Regola::da_testo(&valore(&arg)?),
+            "--capovolgi" | "--flip" => a.opzioni.capovolgi = true,
             "--uscita" | "--output" => a.opzioni.cartella = Some(PathBuf::from(valore(&arg)?)),
             "--prefisso" | "--prefix" => a.opzioni.prefisso = valore(&arg)?,
             "--separatore" | "--separator" => a.opzioni.separatore = valore(&arg)?,

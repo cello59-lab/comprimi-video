@@ -88,6 +88,12 @@
   </supports>
 
   <releases>
+    <release version="0.8.0" date="2026-12-01">
+      <description>
+        <p>Choice of the audio tracks and subtitles to keep, by language for every file or by hand for a single file; text subtitles go into the MP4, image-based ones (PGS, VobSub) produce an MKV. New option to flip a video horizontally.</p>
+        <p xml:lang="it">Scelta delle tracce audio e dei sottotitoli da tenere, per lingua su tutti i file o a mano sul singolo file; i sottotitoli di testo finiscono nell'MP4, quelli a immagine (PGS, VobSub) producono un MKV. Nuova opzione per capovolgere un video in orizzontale.</p>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-11-15">
       <description>
         <p>With HEVC and AV1, sizes are cropped to multiples of 8 (e.g. 854×480 → 848×480): many players showed other sizes wider than they are, with a green band on the right.</p>
