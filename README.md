@@ -34,6 +34,7 @@ dal menu principale (☰ → Lingua / Language).
   per tutti i file, oppure a mano per un singolo file. I sottotitoli di testo finiscono
   nell'MP4; con quelli a immagine (PGS dei Blu-ray, VobSub dei DVD) il risultato è un MKV.
 - **Capovolge in orizzontale** (immagine specchiata) i video che ne hanno bisogno.
+- **Rinomina il file in uscita**, se vuoi, al posto del nome automatico.
 - **Lavora in serie** su più file o su intere cartelle, anche trascinandoli nella finestra
   o con «Apri con» dal gestore dei file.
 - **Sistema l'audio da solo**: lo copia così com'è, oppure lo ricodifica in AAC

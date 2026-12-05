@@ -1,4 +1,4 @@
-//! Tracce audio, sottotitoli e capovolgimento di un singolo video.
+//! Opzioni di un singolo video: nome del file in uscita, tracce audio, sottotitoli e capovolgimento.
 
 use super::Voce;
 use crate::i18n::{t, tf};
@@ -12,6 +12,8 @@ pub struct SceltaFile {
     pub audio: Option<Vec<usize>>,
     pub sottotitoli: Option<Vec<usize>>,
     pub capovolgi: bool,
+    /// Nome del file in uscita, senza estensione; None = automatico
+    pub nome: Option<String>,
 }
 
 impl SceltaFile {
@@ -25,12 +27,16 @@ impl SceltaFile {
             o.sottotitoli = if v.is_empty() { Regola::Nessuna } else { Regola::Indici(v.clone()) };
         }
         o.capovolgi = self.capovolgi;
+        o.nome = self.nome.clone();
         o
     }
 
     /// Breve riassunto per la riga del file (vuoto se non c'è nulla di particolare).
     pub fn riassunto(&self) -> String {
         let mut p = Vec::new();
+        if let Some(n) = &self.nome {
+            p.push(format!("→ {n}"));
+        }
         if let Some(v) = &self.audio {
             p.push(tf("🔊 {} audio", &[&v.len()]));
         }
@@ -73,7 +79,7 @@ fn glib_escape(s: &str) -> String {
 pub fn apri(padre: &impl IsA<gtk::Widget>, voce: Rc<Voce>, generali: Opzioni, al_cambio: Rc<dyn Fn()>) {
     let nome = voce.info.percorso.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let d = adw::Dialog::builder()
-        .title(tf("Tracce · {}", &[&nome]))
+        .title(nome.clone())
         .content_width(560)
         .content_height(620)
         .build();
@@ -98,6 +104,31 @@ pub fn apri(padre: &impl IsA<gtk::Widget>, voce: Rc<Voce>, generali: Opzioni, al
         Some(v) => v.clone(),
         None => generali.sottotitoli.applica(&voce.info.sottotitoli),
     };
+
+    let g_nome = adw::PreferencesGroup::builder()
+        .title(t("File in uscita"))
+        .description(t("Vuoto = nome automatico (prefisso + nome originale + suffisso). L'estensione la aggiunge l'app."))
+        .build();
+    let row_nome = adw::EntryRow::builder().title(t("Nome del file")).build();
+    row_nome.set_text(attuale.nome.as_deref().unwrap_or(""));
+    let btn_base = gtk::Button::builder()
+        .icon_name("edit-paste-symbolic")
+        .tooltip_text(t("Parti dal nome dell'originale"))
+        .valign(gtk::Align::Center)
+        .build();
+    btn_base.add_css_class("flat");
+    {
+        let row_nome = row_nome.clone();
+        let base = voce.info.percorso.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        btn_base.connect_clicked(move |_| {
+            row_nome.set_text(&base);
+            row_nome.grab_focus();
+            row_nome.set_position(-1);
+        });
+    }
+    row_nome.add_suffix(&btn_base);
+    g_nome.add(&row_nome);
+    pagina.add(&g_nome);
 
     let g_audio = adw::PreferencesGroup::builder().title("Audio").build();
     let righe_audio: Vec<(usize, adw::SwitchRow)> = voce
@@ -166,6 +197,7 @@ pub fn apri(padre: &impl IsA<gtk::Widget>, voce: Rc<Voce>, generali: Opzioni, al
                 audio: (a != generali.tracce_audio.applica(&v.info.tracce_audio)).then_some(a),
                 sottotitoli: (s != generali.sottotitoli.applica(&v.info.sottotitoli)).then_some(s),
                 capovolgi: row_capovolgi.is_active(),
+                nome: Some(crate::lavoro::pulisci_nome(&row_nome.text())).filter(|n| !n.is_empty()),
             }
         };
         *v.scelta.borrow_mut() = nuova;

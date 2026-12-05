@@ -88,6 +88,12 @@
   </supports>
 
   <releases>
+    <release version="0.9.0" date="2026-12-05">
+      <description>
+        <p>The window is split in two columns: the videos on the left, the settings on the right. Each video can be given its own output file name.</p>
+        <p xml:lang="it">La finestra è divisa in due colonne: i video a sinistra, le impostazioni a destra. A ogni video si può dare un nome a scelta per il file in uscita.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-01">
       <description>
         <p>Choice of the audio tracks and subtitles to keep, by language for every file or by hand for a single file; text subtitles go into the MP4, image-based ones (PGS, VobSub) produce an MKV. New option to flip a video horizontally.</p>

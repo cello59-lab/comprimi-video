@@ -179,6 +179,7 @@ enum Msg {
 pub struct Finestra {
     pub win: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
+    paned: gtk::Paned,
     lista: gtk::ListBox,
     stack: gtk::Stack,
     gruppo: adw::PreferencesGroup,
@@ -298,8 +299,8 @@ impl Finestra {
         let win = adw::ApplicationWindow::builder()
             .application(app)
             .title("Comprimi Video")
-            .default_width(760)
-            .default_height(900)
+            .default_width(cfg.get("larghezza").and_then(|v| v.as_i64()).unwrap_or(1240) as i32)
+            .default_height(cfg.get("altezza").and_then(|v| v.as_i64()).unwrap_or(820) as i32)
             .build();
         let toasts = adw::ToastOverlay::new();
         let vista = adw::ToolbarView::new();
@@ -338,21 +339,44 @@ impl Finestra {
         header.pack_end(&btn_clear);
         vista.add_top_bar(&header);
 
-        // contenuto scorrevole
-        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        let clamp = adw::Clamp::builder()
-            .maximum_size(760)
-            .margin_top(12)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
-            .child(&box_)
+        // due colonne: a sinistra i file (e il log), a destra le impostazioni;
+        // il divisore si può trascinare
+        let colonna = |larghezza: i32| {
+            let b = gtk::Box::new(gtk::Orientation::Vertical, 18);
+            let clamp = adw::Clamp::builder()
+                .maximum_size(larghezza)
+                .margin_top(12)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .child(&b)
+                .build();
+            let scroll = gtk::ScrolledWindow::builder()
+                .vexpand(true)
+                .hexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&clamp)
+                .build();
+            (b, scroll)
+        };
+        let (box_, scroll_file) = colonna(900);
+        let (box_imp, scroll_imp) = colonna(720);
+        scroll_file.set_size_request(380, -1);
+        scroll_imp.set_size_request(480, -1);
+        let paned = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&scroll_file)
+            .end_child(&scroll_imp)
+            .resize_start_child(true)
+            .resize_end_child(false)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .wide_handle(true)
+            .position(cfg.get("divisore").and_then(|v| v.as_i64()).unwrap_or(560) as i32)
             .build();
-        let scroll = gtk::ScrolledWindow::builder()
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&clamp)
-            .build();
+        // stesso stile del titolo «Impostazioni» a destra
+        let gruppo_file = adw::PreferencesGroup::builder().title(t("Video da comprimere")).build();
+        box_.append(&gruppo_file);
 
         let lista = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
         lista.add_css_class("boxed-list");
@@ -376,11 +400,11 @@ impl Finestra {
         let stack = gtk::Stack::builder().vhomogeneous(false).build();
         stack.add_named(&vuoto, Some("vuoto"));
         stack.add_named(&lista, Some("lista"));
-        box_.append(&stack);
+        gruppo_file.add(&stack);
 
         // impostazioni
         let gruppo = adw::PreferencesGroup::builder().title(t("Impostazioni")).build();
-        box_.append(&gruppo);
+        box_imp.append(&gruppo);
 
         let row_res = combo(
             t("Risoluzione"),
@@ -483,7 +507,7 @@ impl Finestra {
         let buf = log_view.buffer();
         let log_mark = buf.create_mark(Some("fine"), &buf.end_iter(), false);
 
-        vista.set_content(Some(&scroll));
+        vista.set_content(Some(&paned));
 
         // barra inferiore: progresso + azioni
         let fondo = gtk::Box::builder()
@@ -522,6 +546,7 @@ impl Finestra {
         let f = Rc::new(Finestra {
             win,
             toasts,
+            paned,
             lista,
             stack,
             gruppo,
@@ -1019,7 +1044,7 @@ impl Finestra {
         let btn_taglia = pulsante_icona("edit-cut-symbolic", t("Taglia via delle parti del video prima della compressione"));
         let btn_tracce = pulsante_icona(
             "emblem-system-symbolic",
-            t("Tracce audio, sottotitoli e capovolgimento di questo file"),
+            t("Nome in uscita, tracce audio, sottotitoli e capovolgimento di questo file"),
         );
         let btn = pulsante_icona("user-trash-symbolic", t("Rimuovi dalla lista"));
         row.add_suffix(&barra);
@@ -1130,6 +1155,7 @@ impl Finestra {
                 _ => Regola::Nessuna,
             },
             capovolgi: false,
+            nome: None,
         }
     }
 
@@ -1256,6 +1282,12 @@ impl Finestra {
         m.insert("sep".into(), scelta(&self.row_sep, &nomi_sep).into());
         m.insert("outdir".into(), testo(&s.outdir).into());
         m.insert("ultima".into(), testo(&s.ultima).into());
+        m.insert("divisore".into(), self.paned.position().into());
+        let (l, a) = self.win.default_size();
+        if l > 0 && a > 0 && !self.win.is_maximized() {
+            m.insert("larghezza".into(), l.into());
+            m.insert("altezza".into(), a.into());
+        }
         salva_config(&m);
     }
 }

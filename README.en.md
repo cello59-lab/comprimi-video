@@ -34,6 +34,7 @@ it follows the system language and can be changed from the main menu (☰ → Li
   for every file, or by hand for a single file. Text subtitles go into the MP4; with
   image-based ones (Blu-ray PGS, DVD VobSub) the result is an MKV.
 - **Flips horizontally** (mirrored image) the videos that need it.
+- **Renames the output file**, if you like, instead of the automatic name.
 - **Works in batches** on many files or whole folders, also by dragging them into the window
   or with "Open with" from the file manager.
 - **Takes care of the audio**: it copies it as it is, or re-encodes it to AAC

@@ -266,6 +266,8 @@ pub struct Opzioni {
     pub sottotitoli: Regola,
     /// Specchia l'immagine (sinistra ↔ destra)
     pub capovolgi: bool,
+    /// Nome scelto per il file in uscita, senza estensione; None = automatico
+    pub nome: Option<String>,
 }
 
 impl Default for Opzioni {
@@ -281,6 +283,7 @@ impl Default for Opzioni {
             tracce_audio: Regola::Tutte,
             sottotitoli: Regola::Nessuna,
             capovolgi: false,
+            nome: None,
         }
     }
 }
@@ -424,6 +427,17 @@ fn audio_compatibile_mp4(codec: &str) -> bool {
     matches!(codec, "aac" | "mp3" | "ac3" | "eac3" | "opus" | "alac" | "flac" | "mp2")
 }
 
+/// Il nome scritto a mano: senza cartelle, senza spazi ai lati e senza un'estensione video
+/// (l'estensione la decide l'app: .mp4, oppure .mkv con i sottotitoli a immagine).
+pub fn pulisci_nome(n: &str) -> String {
+    let n = n.trim().replace(['/', '\\', '\0'], "-");
+    let senza = match n.rsplit_once('.') {
+        Some((base, est)) if matches!(est.to_lowercase().as_str(), "mp4" | "mkv" | "mov" | "m4v" | "avi" | "webm") => base,
+        _ => n.as_str(),
+    };
+    senza.trim().trim_start_matches('.').to_string()
+}
+
 pub fn nome_uscita(v: &InfoVideo, o: &Opzioni, b: &Backend, risoluzione: u32, estensione: &str) -> (PathBuf, PathBuf) {
     let base = v.percorso.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let cartella = o
@@ -432,7 +446,10 @@ pub fn nome_uscita(v: &InfoVideo, o: &Opzioni, b: &Backend, risoluzione: u32, es
         .unwrap_or_else(|| v.percorso.parent().map(Path::to_path_buf).unwrap_or_default());
     let sep = &o.separatore;
     let suffisso = [format!("{risoluzione}p"), b.encoder.codec.sigla().to_string(), b.sigla.clone()].join(sep);
-    let nome = format!("{}{base}{sep}{suffisso}.{estensione}", o.prefisso);
+    let nome = match o.nome.as_deref().map(pulisci_nome).filter(|n| !n.is_empty()) {
+        Some(n) => format!("{n}.{estensione}"),
+        None => format!("{}{base}{sep}{suffisso}.{estensione}", o.prefisso),
+    };
     (cartella.join(&nome), cartella.join(format!("tmp_{nome}")))
 }
 
@@ -555,6 +572,9 @@ pub fn pianifica_con(
     }
 
     let (uscita, temporaneo) = nome_uscita(v, o, b, risoluzione, if mkv { "mkv" } else { "mp4" });
+    if uscita == v.percorso {
+        return Err(t("il file in uscita avrebbe lo stesso nome dell'originale: scegli un altro nome").into());
+    }
 
     let mut a: Vec<String> = ["-hide_banner", "-y", "-nostdin"].iter().map(|s| s.to_string()).collect();
     a.extend(b.encoder.argomenti_dispositivo(b.nodo.as_deref()));
@@ -869,6 +889,31 @@ mod test {
         // i sottotitoli si tolgono, quindi niente MKV
         assert!(!c.contains("0:s") && p.uscita.extension().unwrap() == "mp4", "{c}");
         assert!(p.note.iter().any(|n| n.contains("sottotitoli")));
+    }
+
+    #[test]
+    fn nome_a_mano() {
+        let b = backend("hevc_vaapi", "AMD");
+        let o = Opzioni { nome: Some("  Gara finale.mp4 ".into()), ..Opzioni::default() };
+        let p = pianifica(&video(1920, 1080, Some("aac")), &[], &o, &b).unwrap();
+        assert_eq!(p.uscita, PathBuf::from("/video/Gara finale.mp4"));
+        assert_eq!(p.temporaneo, PathBuf::from("/video/tmp_Gara finale.mp4"));
+        // con i sottotitoli a immagine l'estensione diventa .mkv anche col nome scelto
+        let o = Opzioni { nome: Some("film ita.mp4".into()), sottotitoli: Regola::Tutte, ..Opzioni::default() };
+        assert!(pianifica(&film(), &[], &o, &b).unwrap().uscita.ends_with("film ita.mkv"));
+        // …e se così coincide con l'originale (film.mkv) viene rifiutato
+        let o = Opzioni { nome: Some("film.mp4".into()), sottotitoli: Regola::Tutte, ..Opzioni::default() };
+        assert!(pianifica(&film(), &[], &o, &b).is_err());
+        // stesso nome dell'originale nella stessa cartella: rifiutato
+        let o = Opzioni { nome: Some("film".into()), ..Opzioni::default() };
+        let mut v = film();
+        v.percorso = PathBuf::from("/video/film.mp4");
+        assert!(pianifica(&v, &[], &o, &b).is_err());
+        // vuoto = automatico; niente cartelle nel nome
+        let o = Opzioni { nome: Some("   ".into()), ..Opzioni::default() };
+        assert!(pianifica(&film(), &[], &o, &b).unwrap().uscita.ends_with("Znew_film-720p-HEVC-AMD.mp4"));
+        assert_eq!(pulisci_nome("../a/b.MKV"), "-a-b");
+        assert_eq!(pulisci_nome("v1.2 finale"), "v1.2 finale");
     }
 
     #[test]
