@@ -266,17 +266,53 @@ pub fn prova_dimensioni(ffmpeg: &str, d: &DefEncoder, nodo: Option<&str>, (w, h)
     risultato
 }
 
-/// Larghezza e altezza del video in un file, lette con ffprobe.
+/// Larghezza e altezza del video in un file, lette con ffprobe dai fotogrammi decodificati.
+///
+/// Non basta leggere le dimensioni dichiarate dal contenitore: con l'HEVC AMD (Mesa) il driver
+/// mette nel video una propria descrizione (es. 1920×1088 senza dire di nascondere le 8 righe
+/// in più) diversa da quella scritta da ffmpeg nel contenitore (1920×1080). VLC usa la seconda
+/// e il video sembra giusto; Jellyfin, i televisori e la decodifica su GPU usano la prima e
+/// mostrano una banda verde in basso. I fotogrammi decodificati dicono come stanno davvero le cose.
 fn dimensioni(ffmpeg: &str, file: &Path) -> Option<(u32, u32)> {
     let out = Command::new(crate::lavoro::ffprobe_per(ffmpeg))
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-read_intervals",
+            "%+#3",
+            "-show_entries",
+            "stream=width,height:frame=width,height",
+            "-of",
+            "csv",
+        ])
         .arg(file)
         .stdin(Stdio::null())
         .output()
         .ok()?;
-    let t = String::from_utf8_lossy(&out.stdout);
-    let (w, h) = t.trim().split_once(',')?;
-    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+    leggi_dimensioni(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Dalle righe «frame,L,A» e «stream,L,A» di ffprobe: le dimensioni dei fotogrammi
+/// se ce ne sono (la prima diversa da quelle dichiarate, se c'è), altrimenti quelle dichiarate.
+fn leggi_dimensioni(csv: &str) -> Option<(u32, u32)> {
+    let mut fotogrammi = Vec::new();
+    let mut dichiarate = None;
+    for riga in csv.lines() {
+        let mut c = riga.trim().split(',');
+        let (Some(tipo), Some(w), Some(h)) = (c.next(), c.next(), c.next()) else { continue };
+        let (Ok(w), Ok(h)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>()) else { continue };
+        match tipo {
+            "frame" => fotogrammi.push((w, h)),
+            "stream" => dichiarate = Some((w, h)),
+            _ => {}
+        }
+    }
+    match dichiarate {
+        Some(d) => Some(fotogrammi.iter().copied().find(|f| *f != d).unwrap_or(d)),
+        None => fotogrammi.first().copied(),
+    }
 }
 
 fn esegui_prova(ffmpeg: &str, d: &DefEncoder, nodo: Option<&str>) -> (Esito, u64, Option<(u32, u32)>) {
@@ -469,5 +505,15 @@ mod test {
         assert!(r.consigliato(Codec::H264).is_none());
         r.prove[2].esito = Esito::NonFunziona("x".into());
         assert_eq!(r.consigliato(Codec::Hevc).unwrap().gpu, Some(0));
+    }
+
+    #[test]
+    fn dimensioni_dai_fotogrammi() {
+        // HEVC AMD: il contenitore dice 1080, i fotogrammi sono alti 1088 → vale 1088
+        assert_eq!(leggi_dimensioni("frame,1920,1088\nframe,1920,1088\nstream,1920,1080\n"), Some((1920, 1088)));
+        assert_eq!(leggi_dimensioni("frame,1920,1080\nstream,1920,1080\n"), Some((1920, 1080)));
+        assert_eq!(leggi_dimensioni("stream,854,480\n"), Some((854, 480)));
+        assert_eq!(leggi_dimensioni("frame,856,480\n"), Some((856, 480)));
+        assert_eq!(leggi_dimensioni(""), None);
     }
 }

@@ -88,6 +88,12 @@
   </supports>
 
   <releases>
+    <release version="0.9.1" date="2026-12-07">
+      <description>
+        <p>Fixed a green band at the bottom of 1080p videos encoded in HEVC on AMD graphics cards, visible in Jellyfin and on TVs: the encoder test now checks the decoded frames instead of the size declared by the container.</p>
+        <p xml:lang="it">Corretta la banda verde in basso nei video 1080p compressi in HEVC con schede AMD, visibile con Jellyfin e sui televisori: la prova dell'encoder ora controlla i fotogrammi decodificati invece delle dimensioni dichiarate dal contenitore.</p>
+      </description>
+    </release>
     <release version="0.9.0" date="2026-12-05">
       <description>
         <p>The window is split in two columns: the videos on the left, the settings on the right. Each video can be given its own output file name.</p>
