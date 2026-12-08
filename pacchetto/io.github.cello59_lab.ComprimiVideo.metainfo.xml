@@ -88,6 +88,12 @@
   </supports>
 
   <releases>
+    <release version="0.10.0" date="2026-12-08">
+      <description>
+        <p>New "When done" choice next to the Start button: do nothing, quit the application or shut down the PC, with a 60-second countdown that can be cancelled. It can be changed while compression is running.</p>
+        <p xml:lang="it">Nuova scelta «Al termine» accanto al pulsante di avvio: non fare niente, chiudere l'applicazione o spegnere il PC, con un conto alla rovescia di 60 secondi che si può annullare. Si può cambiare anche a compressione avviata.</p>
+      </description>
+    </release>
     <release version="0.9.1" date="2026-12-07">
       <description>
         <p>Fixed a green band at the bottom of 1080p videos encoded in HEVC on AMD graphics cards, visible in Jellyfin and on TVs: the encoder test now checks the decoded frames instead of the size declared by the container.</p>

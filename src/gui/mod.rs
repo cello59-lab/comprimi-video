@@ -29,6 +29,9 @@ const FPS_LIMITI: &[&str] = &[da_tradurre("Nessun limite"), "60", "50", "30", "2
 const AUDIO: &[&str] = &[da_tradurre("Copia (senza ricodifica)"), da_tradurre("Ricodifica AAC 128k")];
 const TRACCE_AUDIO: &[&str] = &[da_tradurre("Tutte"), da_tradurre("Solo la prima"), da_tradurre("Solo le lingue scelte")];
 const SOTTOTITOLI: &[&str] = &[da_tradurre("Nessuno"), da_tradurre("Tutti"), da_tradurre("Solo le lingue scelte")];
+const ALLA_FINE: &[&str] = &[da_tradurre("Non fare niente"), da_tradurre("Chiudi l'applicazione"), da_tradurre("Spegni il PC")];
+/// Secondi di attesa prima dello spegnimento, per poterlo annullare
+const ATTESA_SPEGNIMENTO: u32 = 60;
 const SEPARATORI: &[(&str, &str)] = &[
     (da_tradurre("Trattino (-)"), "-"),
     (da_tradurre("Spazio"), " "),
@@ -196,6 +199,7 @@ pub struct Finestra {
     row_lingue_audio: adw::EntryRow,
     row_sott: adw::ComboRow,
     row_lingue_sott: adw::EntryRow,
+    row_fine: gtk::DropDown,
     row_pref: adw::EntryRow,
     row_sep: adw::ComboRow,
     row_out: adw::ActionRow,
@@ -488,6 +492,7 @@ impl Finestra {
         gruppo.add(&row_sep);
         gruppo.add(&row_out);
 
+
         // log
         let esp = gtk::Expander::new(Some(t("Dettagli (log)")));
         let log_view = gtk::TextView::builder()
@@ -530,9 +535,29 @@ impl Finestra {
         btn_stop.add_css_class("pill");
         azioni.append(&btn_start);
         azioni.append(&btn_stop);
+        // cosa fare alla fine: resta attivo anche a compressione avviata.
+        // «Spegni il PC» non viene ricordato: all'avvio successivo non deve spegnere a sorpresa
+        let voci_fine: Vec<&str> = ALLA_FINE.iter().map(|v| t(v)).collect();
+        let row_fine = gtk::DropDown::from_strings(&voci_fine);
+        let fine_salvata = cfg_testo(&cfg, "alla_fine", ALLA_FINE[0]);
+        row_fine.set_selected(match ALLA_FINE.iter().position(|v| *v == fine_salvata) {
+            Some(1) => 1,
+            _ => 0,
+        });
+        row_fine.set_valign(gtk::Align::Center);
+        row_fine.set_tooltip_text(Some(t("Si può cambiare anche mentre la compressione è in corso")));
+        let box_fine = gtk::Box::builder().spacing(6).build();
+        let lbl_fine = gtk::Label::new(Some(t("Al termine:")));
+        lbl_fine.add_css_class("dim-label");
+        box_fine.append(&lbl_fine);
+        box_fine.append(&row_fine);
+        // pulsanti al centro, la scelta per la fine a destra
+        let riga_azioni = gtk::CenterBox::new();
+        riga_azioni.set_center_widget(Some(&azioni));
+        riga_azioni.set_end_widget(Some(&box_fine));
         fondo.append(&progress);
         fondo.append(&lbl_info);
-        fondo.append(&azioni);
+        fondo.append(&riga_azioni);
         vista.add_bottom_bar(&fondo);
 
         toasts.set_child(Some(&vista));
@@ -563,6 +588,7 @@ impl Finestra {
             row_lingue_audio,
             row_sott,
             row_lingue_sott,
+            row_fine,
             row_pref,
             row_sep,
             row_out,
@@ -1227,7 +1253,7 @@ impl Finestra {
         self.log(t("Stop richiesto…"));
     }
 
-    fn fine(&self, fatti: usize, interrotto: bool) {
+    fn fine(self: &Rc<Self>, fatti: usize, interrotto: bool) {
         self.blocca(false);
         self.lbl_info.set_label(" ");
         if self.stato.borrow().chiudi_alla_fine {
@@ -1245,6 +1271,83 @@ impl Finestra {
             let n = gio::Notification::new(t("Compressione terminata"));
             n.set_body(Some(&tf("File elaborati: {}", &[&fatti])));
             app.send_notification(Some("fine"), &n);
+        }
+        // dopo uno Stop non si chiude e non si spegne nulla: lo Stop l'ha premuto qualcuno davanti al PC
+        match self.row_fine.selected() {
+            1 => {
+                self.log(t("Chiusura dell'applicazione."));
+                self.win.close();
+            }
+            2 => self.spegni_tra(ATTESA_SPEGNIMENTO),
+            _ => {}
+        }
+    }
+
+    /// Conto alla rovescia con «Annulla», poi spegnimento del PC.
+    fn spegni_tra(self: &Rc<Self>, secondi: u32) {
+        self.log(&tf("Spegnimento del PC tra {} secondi.", &[&secondi]));
+        let testo = |s: u32| tf("Il PC si spegnerà tra {} secondi.", &[&s]);
+        let d = adw::AlertDialog::builder()
+            .heading(t("Compressione terminata"))
+            .body(testo(secondi))
+            .build();
+        d.add_response("annulla", t("Annulla"));
+        d.add_response("ora", t("Spegni ora"));
+        d.set_response_appearance("ora", adw::ResponseAppearance::Destructive);
+        d.set_default_response(Some("annulla"));
+        d.set_close_response("annulla");
+
+        let restanti = Rc::new(Cell::new(secondi));
+        let annullato = Rc::new(Cell::new(false));
+        {
+            let (c, d2, restanti, annullato) = (self.clone(), d.clone(), restanti.clone(), annullato.clone());
+            glib::timeout_add_seconds_local(1, move || {
+                if annullato.get() {
+                    return glib::ControlFlow::Break;
+                }
+                let r = restanti.get().saturating_sub(1);
+                restanti.set(r);
+                if r == 0 {
+                    annullato.set(true); // ferma il timer e ignora la risposta della finestra
+                    d2.close();
+                    c.spegni();
+                    return glib::ControlFlow::Break;
+                }
+                d2.set_body(&testo(r));
+                glib::ControlFlow::Continue
+            });
+        }
+        let c = self.clone();
+        d.connect_response(None, move |_, r| {
+            if annullato.replace(true) {
+                return; // già spento dal timer
+            }
+            if r == "ora" {
+                c.spegni();
+            } else {
+                c.log(t("Spegnimento annullato."));
+                c.avviso(t("Spegnimento annullato"));
+            }
+        });
+        self.win.present(); // la finestra potrebbe essere ridotta a icona
+        d.present(Some(&self.win));
+    }
+
+    fn spegni(&self) {
+        self.salva();
+        // per le prove: COMPRIMI_VIDEO_SPEGNI_FINTO=1 scrive nel log invece di spegnere
+        if std::env::var_os("COMPRIMI_VIDEO_SPEGNI_FINTO").is_some() {
+            self.log("[prova] systemctl poweroff");
+            return;
+        }
+        // systemctl chiede a logind: per la sessione attiva di solito non serve la password,
+        // altrimenti compare la richiesta del sistema
+        match std::process::Command::new("systemctl").arg("poweroff").spawn() {
+            Ok(_) => self.log(t("Spegnimento del PC…")),
+            Err(e) => {
+                self.log(&tf("impossibile spegnere il PC: {}", &[&e]));
+                self.avviso(t("Impossibile spegnere il PC"));
+            }
         }
     }
 
@@ -1278,6 +1381,7 @@ impl Finestra {
         m.insert("lingue_audio".into(), self.row_lingue_audio.text().to_string().into());
         m.insert("sottotitoli".into(), scelta(&self.row_sott, SOTTOTITOLI).into());
         m.insert("lingue_sott".into(), self.row_lingue_sott.text().to_string().into());
+        m.insert("alla_fine".into(), ALLA_FINE[(self.row_fine.selected() as usize).min(ALLA_FINE.len() - 1)].into());
         m.insert("prefisso".into(), self.row_pref.text().to_string().into());
         m.insert("sep".into(), scelta(&self.row_sep, &nomi_sep).into());
         m.insert("outdir".into(), testo(&s.outdir).into());

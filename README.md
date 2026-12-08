@@ -35,6 +35,7 @@ dal menu principale (☰ → Lingua / Language).
   nell'MP4; con quelli a immagine (PGS dei Blu-ray, VobSub dei DVD) il risultato è un MKV.
 - **Capovolge in orizzontale** (immagine specchiata) i video che ne hanno bisogno.
 - **Rinomina il file in uscita**, se vuoi, al posto del nome automatico.
+- **Al termine** può non fare niente, chiudersi o spegnere il PC (con 60 secondi per annullare).
 - **Lavora in serie** su più file o su intere cartelle, anche trascinandoli nella finestra
   o con «Apri con» dal gestore dei file.
 - **Sistema l'audio da solo**: lo copia così com'è, oppure lo ricodifica in AAC

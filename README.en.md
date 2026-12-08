@@ -35,6 +35,7 @@ it follows the system language and can be changed from the main menu (☰ → Li
   image-based ones (Blu-ray PGS, DVD VobSub) the result is an MKV.
 - **Flips horizontally** (mirrored image) the videos that need it.
 - **Renames the output file**, if you like, instead of the automatic name.
+- **When done** it can do nothing, quit, or shut down the PC (with 60 seconds to cancel).
 - **Works in batches** on many files or whole folders, also by dragging them into the window
   or with "Open with" from the file manager.
 - **Takes care of the audio**: it copies it as it is, or re-encodes it to AAC
