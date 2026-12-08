@@ -105,14 +105,15 @@ pub fn filtro_con_tagli(tenute: &[(f64, Option<f64>)], audio: &[usize], filtro_v
     let mut p: Vec<String> = Vec::new();
     if k > 1 {
         let uscite: String = (0..k).map(|i| format!("[vs{i}]")).collect();
-        p.push(format!("[0:v:0]split={k}{uscite}"));
+        p.push(format!("[0:V:0]split={k}{uscite}"));
         for (j, n) in audio.iter().enumerate() {
             let uscite: String = (0..k).map(|i| format!("[as{j}_{i}]")).collect();
             p.push(format!("[0:a:{n}]asplit={k}{uscite}"));
         }
     }
     for (i, (a, b)) in tenute.iter().enumerate() {
-        let vin = if k > 1 { format!("[vs{i}]") } else { "[0:v:0]".into() };
+        // V maiuscola: il primo video vero, mai una copertina (come «-map 0:V:0» senza tagli)
+        let vin = if k > 1 { format!("[vs{i}]") } else { "[0:V:0]".into() };
         let mut lim = format!("start={a:.3}");
         if let Some(b) = b {
             lim += &format!(":end={b:.3}");
@@ -183,7 +184,7 @@ mod test {
         let f = filtro_con_tagli(&[(0.0, Some(10.0)), (20.0, None)], &[0], "format=yuv420p");
         assert_eq!(
             f,
-            "[0:v:0]split=2[vs0][vs1];[0:a:0]asplit=2[as0_0][as0_1];\
+            "[0:V:0]split=2[vs0][vs1];[0:a:0]asplit=2[as0_0][as0_1];\
              [vs0]trim=start=0.000:end=10.000,setpts=PTS-STARTPTS[v0];\
              [as0_0]atrim=start=0.000:end=10.000,asetpts=PTS-STARTPTS[a0_0];\
              [vs1]trim=start=20.000,setpts=PTS-STARTPTS[v1];\
@@ -194,12 +195,12 @@ mod test {
         let f = filtro_con_tagli(&[(5.0, None)], &[1, 2], "x");
         assert_eq!(
             f,
-            "[0:v:0]trim=start=5.000,setpts=PTS-STARTPTS[v0];\
+            "[0:V:0]trim=start=5.000,setpts=PTS-STARTPTS[v0];\
              [0:a:1]atrim=start=5.000,asetpts=PTS-STARTPTS[a0_0];\
              [0:a:2]atrim=start=5.000,asetpts=PTS-STARTPTS[a1_0];\
              [v0][a0_0][a1_0]concat=n=1:v=1:a=2[vc][ac0][ac1];[vc]x[vo]"
         );
         let f = filtro_con_tagli(&[(5.0, None)], &[], "x");
-        assert_eq!(f, "[0:v:0]trim=start=5.000,setpts=PTS-STARTPTS[v0];[v0]concat=n=1:v=1:a=0[vc];[vc]x[vo]");
+        assert_eq!(f, "[0:V:0]trim=start=5.000,setpts=PTS-STARTPTS[v0];[v0]concat=n=1:v=1:a=0[vc];[vc]x[vo]");
     }
 }

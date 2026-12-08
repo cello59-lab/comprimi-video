@@ -152,7 +152,8 @@ impl Voce {
             sub += " · ";
             sub += &scelta;
         }
-        self.row.set_subtitle(&sub);
+        // il nome scelto a mano può contenere & o <: il sottotitolo è markup
+        self.row.set_subtitle(&glib::markup_escape_text(&sub));
     }
 }
 
@@ -1253,6 +1254,16 @@ impl Finestra {
         self.log(t("Stop richiesto…"));
     }
 
+    /// Il log della finestra, salvato a fine lavoro: resta leggibile anche se il PC si è spento.
+    fn salva_log(&self) -> Option<PathBuf> {
+        let buf = self.log_view.buffer();
+        let testo = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+        let file = glib::user_cache_dir().join("comprimi-video/ultima-compressione.log");
+        std::fs::create_dir_all(file.parent()?).ok()?;
+        std::fs::write(&file, testo.as_str()).ok()?;
+        Some(file)
+    }
+
     fn fine(self: &Rc<Self>, fatti: usize, interrotto: bool) {
         self.blocca(false);
         self.lbl_info.set_label(" ");
@@ -1276,11 +1287,13 @@ impl Finestra {
         match self.row_fine.selected() {
             1 => {
                 self.log(t("Chiusura dell'applicazione."));
+                self.salva_log();
                 self.win.close();
             }
             2 => self.spegni_tra(ATTESA_SPEGNIMENTO),
             _ => {}
         }
+        self.salva_log();
     }
 
     /// Conto alla rovescia con «Annulla», poi spegnimento del PC.
@@ -1335,6 +1348,10 @@ impl Finestra {
 
     fn spegni(&self) {
         self.salva();
+        if let Some(f) = self.salva_log() {
+            self.log(&tf("Log salvato in {}", &[&f.display()]));
+            self.salva_log();
+        }
         // per le prove: COMPRIMI_VIDEO_SPEGNI_FINTO=1 scrive nel log invece di spegnere
         if std::env::var_os("COMPRIMI_VIDEO_SPEGNI_FINTO").is_some() {
             self.log("[prova] systemctl poweroff");
@@ -1426,6 +1443,10 @@ fn lavora(
         };
         if piano.uscita.exists() {
             invia(Msg::Stato(i, t("⏭ Già esistente").into(), None));
+            invia(Msg::Log(tf(
+                "⏭ {}: saltato, {} esiste già",
+                &[&nome, &piano.uscita.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()],
+            )));
             invia(Msg::Totale((i + 1) as f64 / n, String::new()));
             continue;
         }

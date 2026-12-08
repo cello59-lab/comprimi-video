@@ -594,6 +594,10 @@ pub fn pianifica_con(
             a.push("-map".into());
             a.push(format!("0:s:{}", t.indice));
         }
+        if mkv {
+            // i font allegati all'MKV originale: senza, i sottotitoli ASS perdono il loro aspetto
+            a.extend(["-map", "0:t?"].iter().map(|s| s.to_string()));
+        }
         a.push("-vf".into());
         a.push(filtro);
         for (j, t) in audio_scelte.iter().enumerate() {
@@ -866,7 +870,7 @@ mod test {
         let c = cmd(&p);
         assert!(p.uscita.ends_with("Znew_film-720p-HEVC-AMD.mkv"), "{:?}", p.uscita);
         assert!(c.contains("-c:a copy") && c.contains("-c:s copy") && !c.contains("movflags"), "{c}");
-        assert!(c.contains("-map 0:s:0 -map 0:s:1 -map 0:s:2"), "{c}");
+        assert!(c.contains("-map 0:s:0 -map 0:s:1 -map 0:s:2 -map 0:t? -vf"), "{c}");
         // nessuna traccia nella lingua chiesta: resta la principale, mai un video muto
         let o = Opzioni { tracce_audio: Regola::da_testo("jpn"), ..Opzioni::default() };
         let p = pianifica(&film(), &[], &o, &b).unwrap();
@@ -1065,7 +1069,7 @@ mod test {
         let o = Opzioni { cartella: Some("/uscita".into()), ..Opzioni::default() };
         let p = pianifica(&video(1920, 1080, Some("aac")), &[(10.0, 20.0)], &o, &backend("hevc_vaapi", "AMD")).unwrap();
         let c = cmd(&p);
-        assert!(c.contains("-filter_complex [0:v:0]split=2"), "{c}");
+        assert!(c.contains("-filter_complex [0:V:0]split=2"), "{c}");
         assert!(c.contains("[vc]scale=-2:720,format=nv12,hwupload[vo] -map [vo] -map [ac0]"), "{c}");
         assert!(c.contains("-c:a aac"));
         assert!((p.durata - 50.0).abs() < 1e-9);
