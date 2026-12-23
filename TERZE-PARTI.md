@@ -5,13 +5,13 @@ Ognuno resta sotto la propria licenza.
 
 ## FFmpeg
 
-**FFmpeg 8.1.3**, compilato dai sorgenti ufficiali con lo script
+**FFmpeg 8.1.4**, compilato dai sorgenti ufficiali con lo script
 [`pacchetto/compila-ffmpeg.sh`](pacchetto/compila-ffmpeg.sh), che contiene anche
 le opzioni di configurazione esatte. Licenza: **GPL-2.0-or-later**, perché è compilato
 con x264 e x265.
 
-- Sorgenti: <https://github.com/FFmpeg/FFmpeg/tree/n8.1.3>
-  (oppure <https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz>)
+- Sorgenti: <https://github.com/FFmpeg/FFmpeg/tree/n8.1.4>
+  (oppure <https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz>)
 - Header NVENC (nv-codec-headers n12.0.16.1, licenza MIT):
   <https://github.com/FFmpeg/nv-codec-headers/tree/n12.0.16.1>
 

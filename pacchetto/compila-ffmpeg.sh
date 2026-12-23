@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-FFMPEG_VERSIONE=${FFMPEG_VERSIONE:-8.1.3}
+FFMPEG_VERSIONE=${FFMPEG_VERSIONE:-8.1.4}
 # NVENC: gli header 12.0 richiedono il driver NVIDIA 520 o più recente (serve per AV1)
 NV_HEADERS=${NV_HEADERS:-n12.0.16.1}
 

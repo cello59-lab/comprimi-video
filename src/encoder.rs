@@ -91,12 +91,31 @@ impl DefEncoder {
     }
 
     /// Coda della catena di filtri video (va in fondo, dopo scale/fps).
-    pub fn filtro_finale(&self) -> &'static str {
-        match self.famiglia {
-            Famiglia::Vaapi => "format=nv12,hwupload",
+    /// `dieci_bit`: solo per i video HDR, che a 8 bit mostrerebbero bande nelle sfumature.
+    pub fn filtro_finale(&self, dieci_bit: bool) -> &'static str {
+        match (self.famiglia, dieci_bit) {
+            (Famiglia::Vaapi, false) => "format=nv12,hwupload",
+            (Famiglia::Vaapi, true) => "format=p010,hwupload",
+            (Famiglia::Nvenc, true) => "format=p010le",
+            (Famiglia::Software, true) => "format=yuv420p10le",
             // 8 bit 4:2:0: il formato che tutti i lettori digeriscono
             _ => "format=yuv420p",
         }
+    }
+
+    /// Opzioni per l'etichetta «hvc1» negli MP4 (la predefinita di ffmpeg, «hev1», non viene
+    /// aperta da iPhone, Mac e QuickTime).
+    ///
+    /// Con «hvc1» la descrizione del video sta solo nel contenitore. ffmpeg ci mette la propria,
+    /// ma con VAAPI quella vera è scritta dal driver nei fotogrammi e può essere diversa (Mesa su
+    /// RX 7600: max_transform_hierarchy_depth 4 invece di 0, video irriconoscibile). Senza
+    /// «global_header» ffmpeg non scrive la sua e «extract_extradata» gli passa quella del driver.
+    pub fn argomenti_hvc1(&self) -> Vec<String> {
+        let v: &[&str] = match self.famiglia {
+            Famiglia::Vaapi => &["-flags:v", "-global_header", "-bsf:v", "extract_extradata", "-tag:v", "hvc1"],
+            _ => &["-tag:v", "hvc1"],
+        };
+        v.iter().map(|s| s.to_string()).collect()
     }
 
     /// Opzioni di qualità. `q` è il valore del cursore dell'app (scala 0–51,
@@ -160,10 +179,12 @@ mod test {
     fn dispositivo_e_filtro() {
         let v = cerca("h264_vaapi").unwrap();
         assert_eq!(v.argomenti_dispositivo(Some("/dev/dri/renderD128")), ["-vaapi_device", "/dev/dri/renderD128"]);
-        assert_eq!(v.filtro_finale(), "format=nv12,hwupload");
+        assert_eq!(v.filtro_finale(false), "format=nv12,hwupload");
+        assert_eq!(cerca("hevc_vaapi").unwrap().filtro_finale(true), "format=p010,hwupload");
         let s = cerca("libx265").unwrap();
         assert!(s.argomenti_dispositivo(Some("/dev/dri/renderD128")).is_empty());
-        assert_eq!(s.filtro_finale(), "format=yuv420p");
+        assert_eq!(s.filtro_finale(false), "format=yuv420p");
+        assert_eq!(s.filtro_finale(true), "format=yuv420p10le");
     }
 
     #[test]

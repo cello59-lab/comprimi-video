@@ -19,12 +19,17 @@ const CARTELLE_DRIVER_VA: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu/dri",
 ];
 
-fn percorso() -> Option<PathBuf> {
+/// ~/.cache/comprimi-video
+pub fn cartella() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("comprimi-video/rilevamento.json"))
+    Some(base.join("comprimi-video"))
+}
+
+fn percorso() -> Option<PathBuf> {
+    Some(cartella()?.join("rilevamento.json"))
 }
 
 fn mtime(p: &Path) -> u64 {

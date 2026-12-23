@@ -88,6 +88,14 @@
   </supports>
 
   <releases>
+    <release version="0.11.0" date="2026-12-23">
+      <description>
+        <p>Videos with the same name from different folders are no longer skipped: the second one gets a number. The recording date is kept, HEVC files now open on iPhone and Mac, and HDR videos stay HDR (HEVC, AV1) or are converted to SDR (H.264).</p>
+        <p>A file can be compressed again with other settings, a warning appears when the result is not smaller than the original (it can also be discarded), and the PC does not suspend during compression. Bundles FFmpeg 8.1.4.</p>
+        <p xml:lang="it">I video con lo stesso nome di cartelle diverse non vengono più saltati: il secondo prende un numero. La data di ripresa viene conservata, i file HEVC si aprono su iPhone e Mac e i video HDR restano HDR (HEVC, AV1) o vengono convertiti in SDR (H.264).</p>
+        <p xml:lang="it">Un file si può ricomprimere con altre impostazioni, un avviso segnala quando il risultato non è più piccolo dell'originale (e si può anche scartare) e il PC non va in sospensione durante la compressione. Include FFmpeg 8.1.4.</p>
+      </description>
+    </release>
     <release version="0.10.0" date="2026-12-08">
       <description>
         <p>New "When done" choice next to the Start button: do nothing, quit the application or shut down the PC, with a 60-second countdown that can be cancelled. It can be changed while compression is running.</p>

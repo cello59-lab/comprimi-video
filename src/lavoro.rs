@@ -3,6 +3,7 @@
 
 use crate::encoder::{Codec, DefEncoder, Famiglia};
 use crate::i18n::{num, t, tf};
+use crate::ffmpeg::InfoFfmpeg;
 use crate::rileva::{Prova, Rilevamento};
 use crate::tempo::{self, Taglio};
 use std::collections::VecDeque;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 // ------------------------------------------------------------------ sonda
 
@@ -25,6 +27,12 @@ pub struct InfoVideo {
     pub dimensione: u64,
     pub tracce_audio: Vec<Traccia>,
     pub sottotitoli: Vec<Traccia>,
+    /// Video HDR (HDR10 o HLG), di solito a 10 bit
+    pub hdr: bool,
+    /// Data di ripresa scritta nel file, come la dà ffprobe
+    pub ripreso: Option<String>,
+    /// Data di modifica del file
+    pub modificato: Option<SystemTime>,
 }
 
 /// Una traccia audio o di sottotitoli. `indice` conta solo le tracce dello stesso tipo
@@ -175,10 +183,10 @@ pub fn sonda(ffprobe: &Path, percorso: &Path) -> Result<InfoVideo, String> {
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,channels\
+            "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,channels,color_transfer\
              :stream_disposition=attached_pic,default,forced:stream_side_data=rotation\
-             :stream_tags=rotate,language,title\
-             :format=duration",
+             :stream_tags=rotate,language,title,creation_time\
+             :format=duration:format_tags=creation_time",
             "-of",
             "json",
         ])
@@ -186,8 +194,11 @@ pub fn sonda(ffprobe: &Path, percorso: &Path) -> Result<InfoVideo, String> {
         .stdin(Stdio::null())
         .output()
         .map_err(|e| tf("impossibile avviare ffprobe: {}", &[&e]))?;
-    let dimensione = std::fs::metadata(percorso).map(|m| m.len()).unwrap_or(0);
-    analizza_sonda(&String::from_utf8_lossy(&out.stdout), percorso, dimensione)
+    let dati = std::fs::metadata(percorso).ok();
+    let dimensione = dati.as_ref().map_or(0, |m| m.len());
+    let mut info = analizza_sonda(&String::from_utf8_lossy(&out.stdout), percorso, dimensione)?;
+    info.modificato = dati.and_then(|m| m.modified().ok());
+    Ok(info)
 }
 
 pub fn analizza_sonda(json: &str, percorso: &Path, dimensione: u64) -> Result<InfoVideo, String> {
@@ -239,6 +250,14 @@ pub fn analizza_sonda(json: &str, percorso: &Path, dimensione: u64) -> Result<In
         dimensione,
         tracce_audio: tracce("audio"),
         sottotitoli: tracce("subtitle"),
+        hdr: matches!(video["color_transfer"].as_str(), Some("smpte2084" | "arib-std-b67")),
+        ripreso: [&d["format"]["tags"]["creation_time"], &video["tags"]["creation_time"]]
+            .iter()
+            .find_map(|v| v.as_str())
+            // le macchine senza orologio scrivono l'anno zero dei file MP4 (1904) o di Unix (1970)
+            .filter(|s| !s.starts_with("1904-") && !s.starts_with("1970-"))
+            .map(String::from),
+        modificato: None,
     })
 }
 
@@ -268,6 +287,10 @@ pub struct Opzioni {
     pub capovolgi: bool,
     /// Nome scelto per il file in uscita, senza estensione; None = automatico
     pub nome: Option<String>,
+    /// Butta via il risultato quando non è più piccolo dell'originale
+    pub scarta_piu_grandi: bool,
+    /// Rifai il lavoro anche se il risultato c'è già (con un numero in più nel nome)
+    pub rifai: bool,
 }
 
 impl Default for Opzioni {
@@ -284,6 +307,8 @@ impl Default for Opzioni {
             sottotitoli: Regola::Nessuna,
             capovolgi: false,
             nome: None,
+            scarta_piu_grandi: false,
+            rifai: false,
         }
     }
 }
@@ -297,6 +322,26 @@ pub struct Backend {
     pub descrizione: String,
     /// Multipli (larghezza, altezza) a cui ritagliare il video prima dell'encoder
     pub allineamento: (u32, u32),
+    pub capacita: Capacita,
+}
+
+/// Cosa si può fare con questo encoder e questo ffmpeg. `pianifica_verificata` parte da quello
+/// che è possibile in teoria e lo controlla con una prova.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Capacita {
+    /// Codifica a 10 bit (per l'HDR)
+    pub dieci_bit: bool,
+    /// ffmpeg sa convertire l'HDR in SDR
+    pub sdr: bool,
+    /// HEVC con l'etichetta «hvc1», l'unica che iPhone e Mac riproducono
+    pub hvc1: bool,
+}
+
+impl Capacita {
+    pub fn teoriche(e: &DefEncoder) -> Capacita {
+        // H.264 a 10 bit esiste, ma quasi nessun lettore lo decodifica in hardware
+        Capacita { dieci_bit: e.codec != Codec::H264, sdr: true, hvc1: e.codec == Codec::Hevc }
+    }
 }
 
 impl Backend {
@@ -326,6 +371,7 @@ impl Backend {
             sigla,
             descrizione,
             allineamento: p.allineamento.unwrap_or_else(|| Backend::allineamento_predefinito(encoder.famiglia)),
+            capacita: Capacita::teoriche(encoder),
         })
     }
 }
@@ -344,6 +390,23 @@ pub struct Piano {
     pub note: Vec<String>,
     /// Dimensioni del video che arrivano all'encoder prima di un eventuale ritaglio
     pub previste: (u32, u32),
+    /// Dimensioni che riceve davvero l'encoder
+    pub finali: (u32, u32),
+    /// Data di modifica da dare al risultato (quella dell'originale)
+    pub data: Option<SystemTime>,
+}
+
+impl Piano {
+    /// Aggiunge « (2)», « (3)»… al nome del risultato.
+    pub fn numera(&mut self, n: u32) {
+        let base = self.uscita.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let est = self.uscita.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let nome = format!("{base} ({n}).{est}");
+        self.temporaneo = self.uscita.with_file_name(format!("tmp_{nome}"));
+        self.uscita = self.uscita.with_file_name(nome);
+        // il file da scrivere è sempre l'ultimo argomento
+        *self.argomenti.last_mut().expect("argomenti") = self.temporaneo.to_string_lossy().into_owned();
+    }
 }
 
 /// Esito della prova dell'encoder con le dimensioni esatte di un video.
@@ -375,14 +438,15 @@ pub fn candidati_ritaglio((w, h): (u32, u32)) -> Vec<(u32, u32)> {
 /// che rispetta. Serve per gli encoder su GPU, che con alcune dimensioni producono righe o
 /// colonne in più (banda verde): es. 854×480 → 894×480 con l'HEVC AMD. I risultati restano
 /// in memoria finché il programma è aperto, così in una serie di video uguali la prova si fa una volta.
-pub fn verifica_dimensioni(ffmpeg: &str, b: &Backend, dim: (u32, u32)) -> Option<Verifica> {
+pub fn verifica_dimensioni(ffmpeg: &str, b: &Backend, dim: (u32, u32), dieci_bit: bool) -> Option<Verifica> {
     use std::collections::HashMap;
     use std::sync::OnceLock;
     if b.encoder.famiglia == Famiglia::Software {
         return None; // gli encoder software rispettano sempre le dimensioni
     }
     static RICORDATE: OnceLock<Mutex<HashMap<String, Option<Verifica>>>> = OnceLock::new();
-    let chiave = format!("{ffmpeg}|{}|{}|{}x{}", b.encoder.nome, b.nodo.as_deref().unwrap_or("-"), dim.0, dim.1);
+    let chiave =
+        format!("{ffmpeg}|{}|{}|{}x{}|{dieci_bit}", b.encoder.nome, b.nodo.as_deref().unwrap_or("-"), dim.0, dim.1);
     let ricordate = RICORDATE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(v) = ricordate.lock().unwrap().get(&chiave) {
         return *v;
@@ -390,7 +454,7 @@ pub fn verifica_dimensioni(ffmpeg: &str, b: &Backend, dim: (u32, u32)) -> Option
     let mut prodotte = None;
     let mut esito = None;
     for (i, c) in candidati_ritaglio(dim).into_iter().take(8).enumerate() {
-        match crate::rileva::prova_dimensioni(ffmpeg, b.encoder, b.nodo.as_deref(), c) {
+        match crate::rileva::prova_dimensioni(ffmpeg, b.encoder, b.nodo.as_deref(), c, dieci_bit) {
             Some(d) if d == c => {
                 esito = Some(Verifica { originali: dim, prodotte: prodotte.unwrap_or(d), finali: c });
                 break;
@@ -408,19 +472,74 @@ pub fn verifica_dimensioni(ffmpeg: &str, b: &Backend, dim: (u32, u32)) -> Option
 
 /// Come `pianifica`, ma prima prova l'encoder con le dimensioni esatte del video
 /// (vedi `verifica_dimensioni`) e ritaglia solo se serve davvero.
+///
+/// Controlla anche i 10 bit (solo per i video HDR) e l'etichetta «hvc1» (solo HEVC su GPU).
 pub fn pianifica_verificata(
-    ffmpeg: &str,
+    ff: &InfoFfmpeg,
     v: &InfoVideo,
     tagli: &[Taglio],
     o: &Opzioni,
     b: &Backend,
 ) -> Result<Piano, String> {
-    let piano = pianifica(v, tagli, o, b)?;
-    match verifica_dimensioni(ffmpeg, b, piano.previste) {
-        Some(vf) => pianifica_con(v, tagli, o, b, Some(vf)),
-        None => Ok(piano),
+    let ffmpeg = ff.percorso.as_str();
+    let mut b = b.clone();
+    let mut piano = pianifica(v, tagli, o, &b)?;
+    if v.hdr {
+        // la conversione dei colori di «scale» è completa dalla versione 8
+        b.capacita.sdr = crate::ffmpeg::versione_principale(&ff.versione).is_some_and(|n| n >= 8);
+        if b.capacita.dieci_bit && !dieci_bit_funziona(ffmpeg, &b, piano.finali) {
+            b.capacita.dieci_bit = false;
+        }
+        piano = pianifica(v, tagli, o, &b)?;
     }
+    let dieci = v.hdr && b.capacita.dieci_bit;
+    let verifica = verifica_dimensioni(ffmpeg, &b, piano.previste, dieci);
+    if verifica.is_some() {
+        piano = pianifica_con(v, tagli, o, &b, verifica)?;
+    }
+    let mp4 = piano.uscita.extension().is_some_and(|e| e == "mp4");
+    if b.capacita.hvc1 && mp4 && !hvc1_funziona(ffmpeg, &b, piano.finali, dieci) {
+        b.capacita.hvc1 = false;
+        piano = pianifica_con(v, tagli, o, &b, verifica)?;
+        piano.note.push(t("questo encoder non produce un HEVC adatto ad Apple: su iPhone e Mac il file potrebbe non aprirsi").into());
+    }
+    Ok(piano)
 }
+
+/// Esegue una prova una volta sola per chiave, finché il programma è aperto.
+fn una_volta(chiave: String, prova: impl FnOnce() -> bool) -> bool {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static RICORDATE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let ricordate = RICORDATE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(v) = ricordate.lock().unwrap().get(&chiave) {
+        return *v;
+    }
+    let v = prova();
+    ricordate.lock().unwrap().insert(chiave, v);
+    v
+}
+
+fn dieci_bit_funziona(ffmpeg: &str, b: &Backend, dim: (u32, u32)) -> bool {
+    let nodo = b.nodo.as_deref();
+    una_volta(format!("10bit|{ffmpeg}|{}|{}", b.encoder.nome, nodo.unwrap_or("-")), || {
+        crate::rileva::prova_dimensioni(ffmpeg, b.encoder, nodo, dim, true).is_some()
+    })
+}
+
+fn hvc1_funziona(ffmpeg: &str, b: &Backend, dim: (u32, u32), dieci_bit: bool) -> bool {
+    if b.encoder.famiglia == Famiglia::Software {
+        return true; // con libx265 le due descrizioni sono la stessa
+    }
+    let nodo = b.nodo.as_deref();
+    una_volta(
+        format!("hvc1|{ffmpeg}|{}|{}|{dim:?}|{dieci_bit}", b.encoder.nome, nodo.unwrap_or("-")),
+        || crate::rileva::prova_hvc1(ffmpeg, b.encoder, nodo, dim, dieci_bit),
+    )
+}
+
+/// Da HDR (HDR10 o HLG) a SDR. «perceptual» comprime le alte luci invece di tagliarle.
+const FILTRO_SDR: &str = "scale=out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709:out_range=tv:intent=perceptual";
 
 /// Codec audio che si possono copiare così come sono in un file MP4.
 fn audio_compatibile_mp4(codec: &str) -> bool {
@@ -547,7 +666,18 @@ pub fn pianifica_con(
         filtri.push("hflip".into());
         note.push(t("↔ capovolto in orizzontale").into());
     }
-    filtri.push(b.encoder.filtro_finale().into());
+    // HDR: a 8 bit le sfumature mostrano bande. Con HEVC e AV1 si tengono i 10 bit; con H.264,
+    // o se la scheda non fa i 10 bit, si convertono i colori in SDR.
+    let dieci_bit = v.hdr && b.capacita.dieci_bit;
+    if dieci_bit {
+        note.push(t("video HDR: mantenuto, a 10 bit").into());
+    } else if v.hdr && b.capacita.sdr {
+        filtri.push(FILTRO_SDR.into());
+        note.push(t("video HDR: convertito in SDR").into());
+    } else if v.hdr {
+        note.push(t("video HDR ridotto a 8 bit: per convertirlo bene serve ffmpeg 8 o più recente").into());
+    }
+    filtri.push(b.encoder.filtro_finale(dieci_bit).into());
     let filtro = filtri.join(",");
 
     // ---- tracce da tenere
@@ -639,6 +769,9 @@ pub fn pianifica_con(
     a.push("-c:v".into());
     a.push(b.encoder.nome.into());
     a.extend(b.encoder.argomenti_qualita(o.qualita));
+    if b.capacita.hvc1 && !mkv {
+        a.extend(b.encoder.argomenti_hvc1());
+    }
     if !ricodifica.is_empty() && ricodifica.iter().all(|r| *r) && audio_scelte.iter().all(|t| t.canali.unwrap_or(2) <= 2) {
         a.extend(["-c:a", "aac", "-b:a", "128k"].iter().map(|s| s.to_string()));
     } else if ricodifica.is_empty() {
@@ -668,6 +801,12 @@ pub fn pianifica_con(
     // capitolo ha una fine sbagliata (succede negli MKV), il file risulta lungo quanto lui
     // (es. 21 ore per un film di 2 h 25); con i tagli sarebbero comunque fuori posto
     a.extend(["-map_chapters", "-1"].iter().map(|s| s.to_string()));
+    if let Some(r) = &v.ripreso {
+        // ffmpeg copia gli altri dati (es. la posizione GPS) ma non la data di ripresa,
+        // e gli archivi di foto e video metterebbero il file nel giorno della compressione
+        a.extend(["-metadata".into(), format!("creation_time={r}")]);
+        a.extend(["-metadata:s:v:0".into(), format!("creation_time={r}")]);
+    }
     if !mkv {
         // faststart: il video parte subito anche in streaming e nelle anteprime dei telefoni
         a.extend(["-movflags", "+faststart"].iter().map(|s| s.to_string()));
@@ -675,7 +814,7 @@ pub fn pianifica_con(
     a.extend(["-progress", "pipe:1", "-nostats"].iter().map(|s| s.to_string()));
     a.push(temporaneo.to_string_lossy().into_owned());
 
-    Ok(Piano { argomenti: a, uscita, temporaneo, risoluzione, durata, note, previste })
+    Ok(Piano { argomenti: a, uscita, temporaneo, risoluzione, durata, note, previste, finali, data: v.modificato })
 }
 
 // ------------------------------------------------------------------ esecuzione
@@ -762,6 +901,12 @@ pub fn esegui(ffmpeg: &str, piano: &Piano, stop: &AtomicBool, mut avanzamento: i
         let _ = std::fs::remove_file(&piano.temporaneo);
         return Fine::Annullato;
     }
+    if let Some(d) = piano.data {
+        // il risultato prende la data dell'originale; se il disco non lo permette pazienza
+        if let Ok(f) = std::fs::File::options().write(true).open(&piano.temporaneo) {
+            let _ = f.set_modified(d);
+        }
+    }
     match stato {
         Ok(s) if s.success() && piano.temporaneo.is_file() => match std::fs::rename(&piano.temporaneo, &piano.uscita) {
             Ok(()) => Fine::Fatto {
@@ -775,6 +920,17 @@ pub fn esegui(ffmpeg: &str, piano: &Piano, stop: &AtomicBool, mut avanzamento: i
             Fine::Errore(if u.is_empty() { vec![t("ffmpeg è terminato con un errore").into()] } else { u.iter().cloned().collect() })
         }
     }
+}
+
+/// Il risultato non è più piccolo dell'originale?
+pub fn cresciuto(v: &InfoVideo, dimensione: u64) -> bool {
+    v.dimensione > 0 && dimensione >= v.dimensione
+}
+
+/// Va buttato via? Solo se è stato chiesto e se il lavoro serviva soltanto a ridurre le
+/// dimensioni: un video tagliato o capovolto serve anche se pesa di più.
+pub fn da_scartare(v: &InfoVideo, tagli: &[Taglio], o: &Opzioni, dimensione: u64) -> bool {
+    o.scarta_piu_grandi && tagli.is_empty() && !o.capovolgi && cresciuto(v, dimensione)
 }
 
 pub fn umano(n: u64) -> String {
@@ -803,6 +959,9 @@ mod test {
             dimensione: 1000,
             tracce_audio: audio.map(|c| vec![traccia(0, c, "ita", 2)]).unwrap_or_default(),
             sottotitoli: vec![],
+            hdr: false,
+            ripreso: None,
+            modificato: None,
         }
     }
 
@@ -936,6 +1095,7 @@ mod test {
             sigla: sigla.into(),
             descrizione: String::new(),
             allineamento: Backend::allineamento_predefinito(cerca(enc).unwrap().famiglia),
+            capacita: Capacita::teoriche(cerca(enc).unwrap()),
         }
     }
 
@@ -948,7 +1108,7 @@ mod test {
         let p = pianifica(&video(1920, 1080, Some("aac")), &[], &Opzioni::default(), &backend("hevc_vaapi", "AMD")).unwrap();
         let c = cmd(&p);
         assert!(c.starts_with("-hide_banner -y -nostdin -vaapi_device /dev/dri/renderD128 -i /video/gara.mov"), "{c}");
-        assert!(c.contains("-map 0:V:0 -map 0:a:0 -vf scale=-2:720,format=nv12,hwupload -c:v hevc_vaapi -global_quality 32 -c:a copy"), "{c}");
+        assert!(c.contains("-map 0:V:0 -map 0:a:0 -vf scale=-2:720,format=nv12,hwupload -c:v hevc_vaapi -global_quality 32 -flags:v -global_header -bsf:v extract_extradata -tag:v hvc1 -c:a copy"), "{c}");
         assert_eq!(p.uscita, PathBuf::from("/video/Znew_gara-720p-HEVC-AMD.mp4"));
         assert_eq!(p.temporaneo, PathBuf::from("/video/tmp_Znew_gara-720p-HEVC-AMD.mp4"));
         assert_eq!(p.risoluzione, 720);
@@ -1046,7 +1206,7 @@ mod test {
         let p = pianifica_con(&v, &[], &o, &b, Some(altra)).unwrap();
         assert!(cmd(&p).contains("crop='min(iw,1280)':'min(ih,480)'"), "{}", cmd(&p));
         // i software non si provano
-        assert!(verifica_dimensioni("/inesistente", &backend("libx264", "CPU"), (854, 480)).is_none());
+        assert!(verifica_dimensioni("/inesistente", &backend("libx264", "CPU"), (854, 480), false).is_none());
     }
 
     #[test]
@@ -1108,5 +1268,63 @@ mod test {
         assert_eq!(umano(512), "512 B");
         assert_eq!(umano(1536), "1,5 KB");
         assert_eq!(umano(3 * 1024 * 1024 * 1024), "3,0 GB");
+    }
+
+    #[test]
+    fn hdr() {
+        let mut v = video(3840, 2160, None);
+        v.hdr = true;
+        let o = Opzioni::default();
+        let c = cmd(&pianifica(&v, &[], &o, &backend("hevc_vaapi", "AMD")).unwrap());
+        assert!(c.contains("-vf scale=-2:720,format=p010,hwupload") && !c.contains("out_transfer"), "{c}");
+        let c = cmd(&pianifica(&v, &[], &o, &backend("libsvtav1", "CPU")).unwrap());
+        assert!(c.contains("format=yuv420p10le") && !c.contains("-tag:v"), "{c}");
+        let c = cmd(&pianifica(&v, &[], &o, &backend("libx264", "CPU")).unwrap());
+        assert!(c.contains("out_transfer=bt709") && c.contains(",format=yuv420p ") && !c.contains("-tag:v"), "{c}");
+        // scheda senza 10 bit e ffmpeg vecchio: come prima, ma detto chiaramente
+        let mut b = backend("hevc_vaapi", "AMD");
+        b.capacita = Capacita { dieci_bit: false, sdr: false, hvc1: true };
+        let p = pianifica(&v, &[], &o, &b).unwrap();
+        assert!(cmd(&p).contains("-vf scale=-2:720,format=nv12,hwupload"), "{}", cmd(&p));
+        assert!(p.note[0].contains("8 bit"), "{:?}", p.note);
+    }
+
+    #[test]
+    fn data_di_ripresa() {
+        let json = |quando: &str| {
+            format!(
+                r#"{{"streams":[{{"codec_type":"video","width":1920,"height":1080,"color_transfer":"arib-std-b67"}}],
+                "format":{{"duration":"1","tags":{{"creation_time":"{quando}"}}}}}}"#
+            )
+        };
+        let v = analizza_sonda(&json("2025-06-01T10:00:00.000000Z"), Path::new("/video/x.mov"), 5).unwrap();
+        assert!(v.hdr);
+        let c = cmd(&pianifica(&v, &[], &Opzioni::default(), &backend("libx265", "CPU")).unwrap());
+        assert!(c.contains("-metadata creation_time=2025-06-01T10:00:00.000000Z"), "{c}");
+        let v = analizza_sonda(&json("1904-01-01T00:00:00.000000Z"), Path::new("/video/x.mov"), 5).unwrap();
+        assert_eq!(v.ripreso, None);
+    }
+
+    #[test]
+    fn piu_grande() {
+        let v = video(1280, 720, None); // 1000 byte
+        let si = Opzioni { scarta_piu_grandi: true, ..Opzioni::default() };
+        assert!(cresciuto(&v, 1000) && !cresciuto(&v, 999));
+        assert!(da_scartare(&v, &[], &si, 1500) && !da_scartare(&v, &[], &si, 900));
+        assert!(!da_scartare(&v, &[], &Opzioni::default(), 1500));
+        assert!(!da_scartare(&v, &[(1.0, 2.0)], &si, 1500));
+        assert!(!da_scartare(&v, &[], &Opzioni { capovolgi: true, ..si }, 1500));
+    }
+
+    #[test]
+    fn numerazione() {
+        let mut p = pianifica(&video(1920, 1080, None), &[], &Opzioni::default(), &backend("libx265", "CPU")).unwrap();
+        p.numera(2);
+        assert_eq!(p.uscita, PathBuf::from("/video/Znew_gara-720p-HEVC-CPU (2).mp4"));
+        assert_eq!(p.argomenti.last().unwrap(), "/video/tmp_Znew_gara-720p-HEVC-CPU (2).mp4");
+        // un punto nel nome non è un'estensione
+        p.uscita = PathBuf::from("/video/v1.2 finale.mp4");
+        p.numera(3);
+        assert_eq!(p.uscita, PathBuf::from("/video/v1.2 finale (3).mp4"));
     }
 }

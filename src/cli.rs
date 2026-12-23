@@ -1,7 +1,7 @@
 //! Uso da terminale: rilevamento e compressione senza finestra.
 
 use crate::encoder::{self, Codec, Famiglia};
-use crate::i18n::{t, tf};
+use crate::i18n::{da_tradurre, t, tf};
 use crate::{lavoro, rileva, stampa, tempo};
 use crate::lavoro::{Audio, Backend, Fine, Opzioni};
 use std::io::{IsTerminal, Write};
@@ -30,6 +30,8 @@ Compressione:
   --sottotitoli REGOLA       nessuno | tutti | lingue, es. ita (predefinito: nessuno);
                              con sottotitoli PGS/VobSub il risultato è un MKV
   --capovolgi                specchia l'immagine in orizzontale
+  --scarta-piu-grandi        elimina il risultato se non è più piccolo dell'originale
+  --rifai                    ricomprime anche se il risultato c'è già: nome (2).mp4
   --uscita CARTELLA          dove salvare (predefinito: accanto all'originale)
   --prefisso TESTO           prefisso dei file prodotti (predefinito: Znew_)
   --separatore C             separatore nel suffisso (predefinito: -)
@@ -69,6 +71,8 @@ Compression:
   --subtitles RULE           none | all | languages, e.g. eng (default: none);
                              with PGS/VobSub subtitles the result is an MKV
   --flip                     mirrors the image horizontally
+  --discard-larger           deletes the result if it is not smaller than the original
+  --redo                     compresses again even if the result exists: name (2).mp4
   --output FOLDER            where to save (default: next to the original)
   --prefix TEXT              prefix of the produced files (default: Znew_)
   --separator C              separator in the suffix (default: -)
@@ -94,6 +98,9 @@ pub fn aiuto() -> &'static str {
         crate::i18n::Lingua::En => AIUTO_EN,
     }
 }
+
+/// Avviso comune alla finestra e al terminale
+pub const PIU_GRANDE: &str = da_tradurre("⚠️ Non è più piccolo dell'originale: prova un valore di qualità più alto, oppure tieni l'originale");
 
 pub const ESTENSIONI: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "m4v", "mts", "m2ts"];
 
@@ -168,6 +175,8 @@ fn leggi_argomenti(argomenti: Vec<String>) -> Result<Option<Argomenti>, String> 
             "--tracce-audio" | "--audio-tracks" => a.opzioni.tracce_audio = lavoro::Regola::da_testo(&valore(&arg)?),
             "--sottotitoli" | "--subtitles" => a.opzioni.sottotitoli = lavoro::Regola::da_testo(&valore(&arg)?),
             "--capovolgi" | "--flip" => a.opzioni.capovolgi = true,
+            "--scarta-piu-grandi" | "--discard-larger" => a.opzioni.scarta_piu_grandi = true,
+            "--rifai" | "--redo" => a.opzioni.rifai = true,
             "--uscita" | "--output" => a.opzioni.cartella = Some(PathBuf::from(valore(&arg)?)),
             "--prefisso" | "--prefix" => a.opzioni.prefisso = valore(&arg)?,
             "--separatore" | "--separator" => a.opzioni.separatore = valore(&arg)?,
@@ -269,6 +278,7 @@ fn scegli_backend(a: &Argomenti, r: &rileva::Rilevamento) -> Result<Backend, Str
         nodo,
         sigla,
         allineamento: Backend::allineamento_predefinito(def.famiglia),
+        capacita: lavoro::Capacita::teoriche(def),
     })
 }
 
@@ -336,6 +346,7 @@ fn comprimi(a: Argomenti) -> ExitCode {
     let n = file.len();
     let (mut fatti, mut errori, mut prima, mut dopo) = (0, 0, 0u64, 0u64);
     println!("Encoder: {}", backend.descrizione);
+    let mut registro = crate::registro::Registro::carica();
 
     for (i, f) in file.iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
@@ -351,7 +362,7 @@ fn comprimi(a: Argomenti) -> ExitCode {
                 continue;
             }
         };
-        let piano = match lavoro::pianifica_verificata(&ff.percorso, &v, &a.tagli, &a.opzioni, &backend) {
+        let mut piano = match lavoro::pianifica_verificata(&ff, &v, &a.tagli, &a.opzioni, &backend) {
             Ok(p) => p,
             Err(e) => {
                 println!("      ❌ {e}");
@@ -370,6 +381,7 @@ fn comprimi(a: Argomenti) -> ExitCode {
         for nota in &piano.note {
             println!("      {nota}");
         }
+        let da_fare = registro.scegli_nome(&mut piano, &v, a.opzioni.rifai);
         if a.prova {
             let cmd: Vec<String> = std::iter::once(ff.percorso.clone())
                 .chain(piano.argomenti.iter().map(|s| {
@@ -379,7 +391,7 @@ fn comprimi(a: Argomenti) -> ExitCode {
             println!("      {}", cmd.join(" "));
             continue;
         }
-        if piano.uscita.exists() {
+        if !da_fare {
             println!("      {}", tf("⏭  già esistente: {}", &[&piano.uscita.display()]));
             continue;
         }
@@ -397,13 +409,27 @@ fn comprimi(a: Argomenti) -> ExitCode {
             print!("\r\x1b[K");
         }
         match fine {
+            Fine::Fatto { dimensione } if lavoro::da_scartare(&v, &a.tagli, &a.opzioni, dimensione) => {
+                let _ = std::fs::remove_file(&piano.uscita);
+                println!(
+                    "      {}",
+                    tf(
+                        "↩ il risultato non era più piccolo ({} → {}): eliminato, resta l'originale",
+                        &[&lavoro::umano(v.dimensione), &lavoro::umano(dimensione)],
+                    )
+                );
+            }
             Fine::Fatto { dimensione } => {
+                registro.fatto(&piano.uscita, &v);
                 fatti += 1;
                 prima += v.dimensione;
                 dopo += dimensione;
                 let delta = if v.dimensione > 0 { (dimensione as f64 / v.dimensione as f64 - 1.0) * 100.0 } else { 0.0 };
                 println!("      ✅ {} → {} ({delta:+.0}%)", lavoro::umano(v.dimensione), lavoro::umano(dimensione));
                 println!("      {}", piano.uscita.display());
+                if lavoro::cresciuto(&v, dimensione) {
+                    println!("      {}", t(PIU_GRANDE));
+                }
             }
             Fine::Annullato => {
                 println!("      {}", t("⏹  annullato"));

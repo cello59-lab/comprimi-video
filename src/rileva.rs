@@ -202,7 +202,7 @@ pub const PROVA_A: u32 = 642;
 /// Argomenti della codifica di prova: 15 fotogrammi generati da ffmpeg, scritti in `uscita`
 /// (per misurarne le dimensioni) oppure buttati via.
 pub fn comando_prova(d: &DefEncoder, nodo: Option<&str>, uscita: Option<&Path>) -> Vec<String> {
-    comando_prova_misura(d, nodo, uscita, (PROVA_L, PROVA_A), 15)
+    comando_prova_misura(d, nodo, uscita, (PROVA_L, PROVA_A), 15, false)
 }
 
 /// Come `comando_prova`, con dimensioni e numero di fotogrammi a scelta.
@@ -212,6 +212,7 @@ pub fn comando_prova_misura(
     uscita: Option<&Path>,
     (w, h): (u32, u32),
     fotogrammi: u32,
+    dieci_bit: bool,
 ) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error"]
         .iter()
@@ -226,7 +227,7 @@ pub fn comando_prova_misura(
     a.push(fotogrammi.to_string());
     a.push("-an".into());
     a.push("-vf".into());
-    a.push(d.filtro_finale().into());
+    a.push(d.filtro_finale(dieci_bit).into());
     a.push("-c:v".into());
     a.push(d.nome.into());
     a.extend(d.argomenti_qualita(30));
@@ -252,18 +253,66 @@ pub fn multiplo(prima: u32, dopo: u32) -> Option<u32> {
 
 /// Codifica pochi fotogrammi di dimensioni `w`×`h` con l'encoder e restituisce le
 /// dimensioni del risultato (None se la codifica non riesce).
-pub fn prova_dimensioni(ffmpeg: &str, d: &DefEncoder, nodo: Option<&str>, (w, h): (u32, u32)) -> Option<(u32, u32)> {
-    static CONTATORE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = CONTATORE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let file = std::env::temp_dir().join(format!(
-        "comprimi-video-misura-{}-{n}-{}-{w}x{h}.mkv",
-        std::process::id(),
-        d.nome
-    ));
-    let (esito, _) = esegui_comando(ffmpeg, comando_prova_misura(d, nodo, Some(&file), (w, h), 3));
+pub fn prova_dimensioni(
+    ffmpeg: &str,
+    d: &DefEncoder,
+    nodo: Option<&str>,
+    (w, h): (u32, u32),
+    dieci_bit: bool,
+) -> Option<(u32, u32)> {
+    let file = file_di_prova(d, "mkv");
+    let (esito, _) = esegui_comando(ffmpeg, comando_prova_misura(d, nodo, Some(&file), (w, h), 3, dieci_bit));
     let risultato = if esito == Esito::Funziona { dimensioni(ffmpeg, &file) } else { None };
     let _ = std::fs::remove_file(&file);
     risultato
+}
+
+/// Un nome sempre nuovo nella cartella temporanea.
+fn file_di_prova(d: &DefEncoder, estensione: &str) -> std::path::PathBuf {
+    static CONTATORE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = CONTATORE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("comprimi-video-misura-{}-{n}-{}.{estensione}", std::process::id(), d.nome))
+}
+
+/// L'HEVC di questo encoder si vede bene in un MP4 con l'etichetta «hvc1» (quella che vuole Apple)?
+///
+/// Con «hvc1» ffmpeg toglie dai fotogrammi la descrizione del video e resta solo quella messa
+/// nel contenitore. Se non è quella giusta (vedi `argomenti_hvc1`) il video verrebbe decodificato male: si codificano pochi fotogrammi, si
+/// decodificano e si confrontano con gli originali. Nel dubbio la risposta è no.
+pub fn prova_hvc1(ffmpeg: &str, d: &DefEncoder, nodo: Option<&str>, (w, h): (u32, u32), dieci_bit: bool) -> bool {
+    let file = file_di_prova(d, "mp4");
+    let mut a = comando_prova_misura(d, nodo, None, (w, h), 10, dieci_bit);
+    a.truncate(a.len() - 3); // «-f null -»
+    a.extend(d.argomenti_hvc1());
+    a.extend(["-f", "mp4"].iter().map(|s| s.to_string()));
+    a.push(file.to_string_lossy().into_owned());
+    let bene = esegui_comando(ffmpeg, a).0 == Esito::Funziona && somiglianza(ffmpeg, &file, (w, h)).is_some_and(|p| p > 25.0);
+    let _ = std::fs::remove_file(&file);
+    bene
+}
+
+/// PSNR medio (dB) fra un file di prova e i fotogrammi da cui è nato.
+fn somiglianza(ffmpeg: &str, file: &Path, (w, h): (u32, u32)) -> Option<f64> {
+    let out = Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(file)
+        .args(["-f", "lavfi", "-i", &format!("testsrc2=size={w}x{h}:rate=30")])
+        .args(["-frames:v", "10", "-lavfi", "[0:v]format=yuv420p[a];[1:v]format=yuv420p[b];[a][b]psnr=shortest=1"])
+        .args(["-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let testo = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return None;
+    }
+    leggi_psnr(&testo)
+}
+
+/// «… PSNR y:41.2 u:… average:42.31 min:…» → 42.31 («inf» = identici)
+fn leggi_psnr(testo: &str) -> Option<f64> {
+    let riga = testo.lines().rev().find(|r| r.contains("PSNR"))?;
+    riga.split_whitespace().find_map(|p| p.strip_prefix("average:"))?.parse().ok()
 }
 
 /// Larghezza e altezza del video in un file, lette con ffprobe dai fotogrammi decodificati.
@@ -412,6 +461,14 @@ mod test {
     use crate::encoder::cerca;
 
     #[test]
+    fn psnr() {
+        let t = "frame=10\n[Parsed_psnr_2 @ 0x1] PSNR y:41.20 u:45.1 v:44.0 average:42.31 min:40 max:44\n";
+        assert_eq!(leggi_psnr(t), Some(42.31));
+        assert_eq!(leggi_psnr("PSNR y:inf average:inf min:inf"), Some(f64::INFINITY));
+        assert_eq!(leggi_psnr("errore"), None);
+    }
+
+    #[test]
     fn spiegazioni() {
         assert_eq!(
             spiega("[av1_vaapi @ 0x5] No usable encoding entrypoint found for profile VAProfileAV1Profile0 (32).\nError"),
@@ -437,9 +494,16 @@ mod test {
     fn misura_vera() {
         let Some(ff) = crate::ffmpeg::trova() else { return };
         let d = cerca("libx264").unwrap();
-        assert_eq!(prova_dimensioni(&ff.percorso, d, None, (854, 480)), Some((854, 480)));
-        assert_eq!(prova_dimensioni(&ff.percorso, d, None, (1282, 642)), Some((1282, 642)));
-        assert_eq!(prova_dimensioni("/inesistente/ffmpeg", d, None, (854, 480)), None);
+        assert_eq!(prova_dimensioni(&ff.percorso, d, None, (854, 480), false), Some((854, 480)));
+        assert_eq!(prova_dimensioni(&ff.percorso, d, None, (1282, 642), false), Some((1282, 642)));
+        // la prova «hvc1» riconosce un file giusto (e dice no se ffmpeg non c'è)
+        if ff.ha_encoder("libx265") {
+            let x265 = cerca("libx265").unwrap();
+            assert!(prova_hvc1(&ff.percorso, x265, None, (1280, 720), false));
+            assert!(prova_hvc1(&ff.percorso, x265, None, (1280, 720), true));
+        }
+        assert!(!prova_hvc1("/inesistente/ffmpeg", d, None, (854, 480), false));
+        assert_eq!(prova_dimensioni("/inesistente/ffmpeg", d, None, (854, 480), false), None);
     }
 
     #[test]

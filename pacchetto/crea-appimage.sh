@@ -48,8 +48,11 @@ echo "== Compilazione $VERSIONE"
 cargo build --release --manifest-path "$RADICE/Cargo.toml"
 
 FFMPEG_BIN="$RADICE/target/ffmpeg/install/bin"
-if [ ! -x "$FFMPEG_BIN/ffmpeg" ]; then
-    echo "== ffmpeg non ancora compilato: lo compilo"
+# si ricompila anche quando compila-ffmpeg.sh chiede una versione diversa da quella già pronta
+FFMPEG_VOLUTA=${FFMPEG_VERSIONE:-$(sed -n 's/^FFMPEG_VERSIONE=.*:-\(.*\)}$/\1/p' "$QUI/compila-ffmpeg.sh")}
+FFMPEG_PRONTA=$("$FFMPEG_BIN/ffmpeg" -hide_banner -version 2>/dev/null | sed -n '1s/^ffmpeg version n\{0,1\}\([0-9.]*\).*/\1/p' || true)
+if [ "$FFMPEG_PRONTA" != "$FFMPEG_VOLUTA" ]; then
+    echo "== ffmpeg $FFMPEG_VOLUTA non ancora compilato (pronto: ${FFMPEG_PRONTA:-nessuno}): lo compilo"
     "$QUI/compila-ffmpeg.sh"
 fi
 "$FFMPEG_BIN/ffmpeg" -hide_banner -version | sed -n 1p

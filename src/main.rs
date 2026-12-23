@@ -11,6 +11,7 @@ mod gui;
 mod i18n;
 mod lavoro;
 mod menu;
+mod registro;
 mod rileva;
 mod stampa;
 mod tempo;

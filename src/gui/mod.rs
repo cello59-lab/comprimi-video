@@ -130,12 +130,30 @@ pub struct Voce {
     btn: gtk::Button,
     btn_taglia: gtk::Button,
     btn_tracce: gtk::Button,
+    /// Compare quando il file è già stato elaborato
+    btn_rifai: gtk::Button,
+    /// Ricompressione chiesta a mano: il risultato precedente resta, il nuovo prende un numero
+    rifai: Cell<bool>,
     base_sub: String,
 }
 
 impl Voce {
     fn nome(&self) -> String {
         self.info.percorso.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// Segna il file come elaborato (e quindi ricomprimibile) o di nuovo da fare.
+    fn segna(&self, fatto: bool) {
+        self.fatto.set(fatto);
+        self.btn_rifai.set_visible(fatto);
+    }
+
+    /// Rimette in attesa un file già elaborato.
+    fn rimetti_in_attesa(&self) {
+        self.segna(false);
+        self.rifai.set(true);
+        self.barra.set_visible(false);
+        self.stato.set_label(t("Da ricomprimere"));
     }
 
     fn aggiorna_sottotitolo(&self) {
@@ -204,6 +222,7 @@ pub struct Finestra {
     row_pref: adw::EntryRow,
     row_sep: adw::ComboRow,
     row_out: adw::ActionRow,
+    row_scarta: adw::SwitchRow,
     log_view: gtk::TextView,
     log_mark: gtk::TextMark,
     progress: gtk::ProgressBar,
@@ -211,6 +230,8 @@ pub struct Finestra {
     btn_start: gtk::Button,
     btn_stop: gtk::Button,
     stato: RefCell<Stato>,
+    /// Blocco della sospensione del PC, attivo durante la compressione
+    veglia: Cell<Option<u32>>,
     /// Vero mentre i menu vengono riempiti dal programma (non salvare, non reagire)
     aggiornando: Cell<bool>,
     pronto: Cell<bool>,
@@ -480,6 +501,11 @@ impl Finestra {
         let btn_out = pulsante_icona("folder-open-symbolic", t("Scegli cartella"));
         row_out.add_suffix(&btn_reset);
         row_out.add_suffix(&btn_out);
+        let row_scarta = adw::SwitchRow::builder()
+            .title(t("Scarta i risultati più grandi dell'originale"))
+            .subtitle(t("Non vale per i video tagliati o capovolti"))
+            .active(cfg.get("scarta_piu_grandi").and_then(|v| v.as_bool()).unwrap_or(false))
+            .build();
         for r in [&row_res, &row_fps, &row_codec, &row_encoder] {
             gruppo.add(r);
         }
@@ -492,6 +518,7 @@ impl Finestra {
         gruppo.add(&row_pref);
         gruppo.add(&row_sep);
         gruppo.add(&row_out);
+        gruppo.add(&row_scarta);
 
 
         // log
@@ -593,6 +620,7 @@ impl Finestra {
             row_pref,
             row_sep,
             row_out,
+            row_scarta,
             log_view,
             log_mark,
             progress,
@@ -600,6 +628,7 @@ impl Finestra {
             btn_start,
             btn_stop,
             stato: RefCell::new(stato),
+            veglia: Cell::new(None),
             aggiornando: Cell::new(false),
             pronto: Cell::new(false),
         });
@@ -644,6 +673,8 @@ impl Finestra {
         });
         let c = f.clone();
         f.row_q.connect_value_notify(move |_| c.salva());
+        let c = f.clone();
+        f.row_scarta.connect_active_notify(move |_| c.salva());
         let c = f.clone();
         f.row_pref.connect_changed(move |_| c.salva());
         let c = f.clone();
@@ -783,7 +814,7 @@ impl Finestra {
                 *v.scelta.borrow_mut() = scelta;
                 v.aggiorna_sottotitolo();
                 if fatto {
-                    v.fatto.set(true);
+                    v.segna(true);
                     v.stato.set_label("✅");
                 }
             }
@@ -1074,8 +1105,11 @@ impl Finestra {
             t("Nome in uscita, tracce audio, sottotitoli e capovolgimento di questo file"),
         );
         let btn = pulsante_icona("user-trash-symbolic", t("Rimuovi dalla lista"));
+        let btn_rifai = pulsante_icona("view-refresh-symbolic", t("Comprimi di nuovo con le impostazioni attuali"));
+        btn_rifai.set_visible(false);
         row.add_suffix(&barra);
         row.add_suffix(&stato);
+        row.add_suffix(&btn_rifai);
         row.add_suffix(&btn_tracce);
         row.add_suffix(&btn_taglia);
         row.add_suffix(&btn);
@@ -1091,7 +1125,16 @@ impl Finestra {
             btn,
             btn_taglia,
             btn_tracce,
+            btn_rifai,
+            rifai: Cell::new(false),
             base_sub,
+        });
+        let c = self.clone();
+        let v = voce.clone();
+        voce.btn_rifai.connect_clicked(move |_| {
+            if !c.stato.borrow().in_corso {
+                v.rimetti_in_attesa();
+            }
         });
         let c = self.clone();
         let v = voce.clone();
@@ -1149,13 +1192,57 @@ impl Finestra {
             v.btn.set_sensitive(!in_corso);
             v.btn_taglia.set_sensitive(!in_corso);
             v.btn_tracce.set_sensitive(!in_corso);
+            v.btn_rifai.set_sensitive(!in_corso);
         }
         self.btn_start.set_sensitive(!in_corso);
         self.btn_stop.set_sensitive(in_corso);
+        self.tieni_sveglio(in_corso);
         // la lingua si cambia ricostruendo la finestra: non durante la compressione
         if let Some(a) = self.win.lookup_action("lingua").and_downcast::<gio::SimpleAction>() {
             a.set_enabled(!in_corso);
         }
+    }
+
+    /// Impedisce la sospensione automatica del PC (lo schermo può spegnersi lo stesso).
+    fn tieni_sveglio(&self, si: bool) {
+        let Some(app) = self.win.application() else { return };
+        if let Some(c) = self.veglia.take() {
+            app.uninhibit(c);
+        }
+        if si {
+            let c = app.inhibit(
+                Some(&self.win),
+                gtk::ApplicationInhibitFlags::SUSPEND,
+                Some(t("Compressione video in corso")),
+            );
+            if c == 0 {
+                self.log(t("⚠️ Non riesco a bloccare la sospensione automatica: controlla le impostazioni di risparmio energetico"));
+            } else {
+                self.veglia.set(Some(c));
+            }
+        }
+    }
+
+    /// Tutti i file sono già stati elaborati: li si può ricomprimere con altre impostazioni.
+    fn proponi_ricompressione(self: &Rc<Self>, voci: Vec<Rc<Voce>>) {
+        let d = adw::AlertDialog::builder()
+            .heading(t("Comprimere di nuovo?"))
+            .body(t(
+                "Tutti i file della lista sono già stati elaborati. Puoi rifarli con le impostazioni \
+                 attuali: i risultati precedenti restano, quelli nuovi prendono un numero nel nome.",
+            ))
+            .build();
+        d.add_response("annulla", t("Annulla"));
+        d.add_response("rifai", t("Comprimi di nuovo"));
+        d.set_response_appearance("rifai", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("annulla"));
+        d.set_close_response("annulla");
+        let c = self.clone();
+        d.connect_response(Some("rifai"), move |_, _| {
+            voci.iter().for_each(|v| v.rimetti_in_attesa());
+            c.avvia();
+        });
+        d.present(Some(&self.win));
     }
 
     fn opzioni(&self) -> Opzioni {
@@ -1183,6 +1270,8 @@ impl Finestra {
             },
             capovolgi: false,
             nome: None,
+            scarta_piu_grandi: self.row_scarta.is_active(),
+            rifai: false,
         }
     }
 
@@ -1192,9 +1281,9 @@ impl Finestra {
             self.avviso(t("Aggiungi almeno un video"));
             return;
         }
-        let lavori: Vec<Rc<Voce>> = voci.into_iter().filter(|v| !v.fatto.get()).collect();
+        let lavori: Vec<Rc<Voce>> = voci.iter().filter(|v| !v.fatto.get()).cloned().collect();
         if lavori.is_empty() {
-            self.avviso(t("Tutti i file sono già stati elaborati"));
+            self.proponi_ricompressione(voci);
             return;
         }
         let Some(b) = self.backend_scelto() else {
@@ -1217,10 +1306,14 @@ impl Finestra {
 
         let elenco: Vec<(InfoVideo, Vec<Taglio>, Opzioni)> = lavori
             .iter()
-            .map(|v| (v.info.clone(), v.tagli.borrow().clone(), v.scelta.borrow().applica(&opzioni)))
+            .map(|v| {
+                let mut o = v.scelta.borrow().applica(&opzioni);
+                o.rifai = v.rifai.get();
+                (v.info.clone(), v.tagli.borrow().clone(), o)
+            })
             .collect();
         let (tx, rx) = async_channel::unbounded::<Msg>();
-        std::thread::spawn(move || lavora(elenco, b, ff.percorso, stop, tx));
+        std::thread::spawn(move || lavora(elenco, b, ff, stop, tx));
 
         let c = self.clone();
         glib::spawn_future_local(async move {
@@ -1239,7 +1332,10 @@ impl Finestra {
                         c.lbl_info.set_label(if info.is_empty() { " " } else { &info });
                     }
                     Msg::Log(t) => c.log(&t),
-                    Msg::Fatto(i) => lavori[i].fatto.set(true),
+                    Msg::Fatto(i) => {
+                        lavori[i].segna(true);
+                        lavori[i].rifai.set(false);
+                    }
                     Msg::Fine(fatti, interrotto) => {
                         c.fine(fatti, interrotto);
                         break;
@@ -1399,6 +1495,7 @@ impl Finestra {
         m.insert("sottotitoli".into(), scelta(&self.row_sott, SOTTOTITOLI).into());
         m.insert("lingue_sott".into(), self.row_lingue_sott.text().to_string().into());
         m.insert("alla_fine".into(), ALLA_FINE[(self.row_fine.selected() as usize).min(ALLA_FINE.len() - 1)].into());
+        m.insert("scarta_piu_grandi".into(), self.row_scarta.is_active().into());
         m.insert("prefisso".into(), self.row_pref.text().to_string().into());
         m.insert("sep".into(), scelta(&self.row_sep, &nomi_sep).into());
         m.insert("outdir".into(), testo(&s.outdir).into());
@@ -1418,7 +1515,7 @@ impl Finestra {
 fn lavora(
     lavori: Vec<(InfoVideo, Vec<Taglio>, Opzioni)>,
     b: Backend,
-    ffmpeg: String,
+    ff: crate::ffmpeg::InfoFfmpeg,
     stop: Arc<AtomicBool>,
     tx: async_channel::Sender<Msg>,
 ) {
@@ -1427,12 +1524,13 @@ fn lavora(
     };
     let n = lavori.len() as f64;
     let mut fatti = 0;
+    let mut registro = crate::registro::Registro::carica();
     for (i, (info, tagli, o)) in lavori.into_iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             break;
         }
         let nome = info.percorso.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let piano = match lavoro::pianifica_verificata(&ffmpeg, &info, &tagli, &o, &b) {
+        let mut piano = match lavoro::pianifica_verificata(&ff, &info, &tagli, &o, &b) {
             Ok(p) => p,
             Err(e) => {
                 invia(Msg::Stato(i, format!("❌ {e}"), None));
@@ -1441,7 +1539,8 @@ fn lavora(
                 continue;
             }
         };
-        if piano.uscita.exists() {
+        if !registro.scegli_nome(&mut piano, &info, o.rifai) {
+            invia(Msg::Fatto(i)); // così compare il pulsante per rifarlo
             invia(Msg::Stato(i, t("⏭ Già esistente").into(), None));
             invia(Msg::Log(tf(
                 "⏭ {}: saltato, {} esiste già",
@@ -1459,7 +1558,7 @@ fn lavora(
             invia(Msg::Log(format!("   {nota}")));
         }
         let mut ultimo = -1i64;
-        let fine = lavoro::esegui(&ffmpeg, &piano, &stop, |frac, vel| {
+        let fine = lavoro::esegui(&ff.percorso, &piano, &stop, |frac, vel| {
             let pm = (frac * 1000.0) as i64;
             if pm != ultimo {
                 ultimo = pm;
@@ -1472,21 +1571,35 @@ fn lavora(
             }
         });
         match fine {
+            Fine::Fatto { dimensione } if lavoro::da_scartare(&info, &tagli, &o, dimensione) => {
+                let _ = std::fs::remove_file(&piano.uscita);
+                invia(Msg::Fatto(i));
+                invia(Msg::Stato(i, t("↩ Tenuto l'originale").into(), None));
+                invia(Msg::Log(tf(
+                    "↩ {}: il risultato non era più piccolo ({} → {}), eliminato; resta l'originale",
+                    &[&nome, &lavoro::umano(info.dimensione), &lavoro::umano(dimensione)],
+                )));
+            }
             Fine::Fatto { dimensione } => {
                 fatti += 1;
+                registro.fatto(&piano.uscita, &info);
                 let delta = if info.dimensione > 0 {
                     (dimensione as f64 / info.dimensione as f64 - 1.0) * 100.0
                 } else {
                     0.0
                 };
+                let cresciuto = lavoro::cresciuto(&info, dimensione);
                 invia(Msg::Fatto(i));
-                invia(Msg::Stato(i, format!("✅ {} ({delta:+.0}%)", lavoro::umano(dimensione)), None));
+                invia(Msg::Stato(i, format!("{} {} ({delta:+.0}%)", if cresciuto { "⚠️" } else { "✅" }, lavoro::umano(dimensione)), None));
                 invia(Msg::Log(format!(
                     "✅ {}: {} → {}",
                     piano.uscita.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
                     lavoro::umano(info.dimensione),
                     lavoro::umano(dimensione)
                 )));
+                if cresciuto {
+                    invia(Msg::Log(format!("   {}", t(crate::cli::PIU_GRANDE))));
+                }
             }
             Fine::Annullato => {
                 invia(Msg::Stato(i, t("⏹ Annullato").into(), None));

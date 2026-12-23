@@ -34,6 +34,13 @@ it follows the system language and can be changed from the main menu (☰ → Li
   for every file, or by hand for a single file. Text subtitles go into the MP4; with
   image-based ones (Blu-ray PGS, DVD VobSub) the result is an MKV.
 - **Flips horizontally** (mirrored image) the videos that need it.
+- **Keeps the recording date** and the file date, so photo and video archives
+  (Immich, Google Photos…) put the result on the right day.
+- **Respects HDR**: kept at 10 bits with HEVC and AV1, converted to SDR with H.264.
+- **Does not lose files with the same name**: two `DSC_0001.MOV` from different folders become `… .mp4` and `… (2).mp4`.
+- **Compresses again** a finished file with other settings, without overwriting the first result.
+- **Warns when the result is not smaller** than the original or, if you like, discards it.
+- **Keeps the PC awake** until the compression is over.
 - **Renames the output file**, if you like, instead of the automatic name.
 - **When done** it can do nothing, quit, or shut down the PC (with 60 seconds to cancel).
 - **Works in batches** on many files or whole folders, also by dragging them into the window
@@ -97,6 +104,8 @@ comprimi-video --cli --codec av1 --resolution 1080 --fps 30 ~/Videos/match/
 comprimi-video --cli --cut 0:00-0:30 --cut 9:10-9:50 game.mp4
 comprimi-video --cli --audio-tracks eng,ita --subtitles eng film.mkv
 comprimi-video --cli --flip video.mp4         # mirrored image
+comprimi-video --cli --redo --quality 28 video.mp4     # again, with a number in the name
+comprimi-video --cli --discard-larger ~/Videos/match/  # keeps only the smaller results
 comprimi-video --cli --encoder libx265 video.mp4   # forces an encoder
 comprimi-video --help                        # all the options
 ```
@@ -124,7 +133,7 @@ The source code and its comments are in Italian. The English texts of the interf
 ### Building the AppImage
 
 The script [`pacchetto/crea-appimage.sh`](pacchetto/crea-appimage.sh) builds the AppImage
-from scratch; the packages it needs are listed at its top. FFmpeg (8.1.3) is built from the official
+from scratch; the packages it needs are listed at its top. FFmpeg (8.1.4) is built from the official
 sources with [`pacchetto/compila-ffmpeg.sh`](pacchetto/compila-ffmpeg.sh), started
 automatically the first time. It must run on Ubuntu 24.04 and uses
 [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) and
@@ -148,6 +157,6 @@ Comprimi Video is free software, released under the
 [GNU General Public License version 3 or later](LICENSE).
 
 The AppImage contains third-party programs and libraries with their own licenses,
-including FFmpeg 8.1.3 (built with x264 and x265, hence GPL), GTK, libadwaita and GStreamer (LGPL).
+including FFmpeg 8.1.4 (built with x264 and x265, hence GPL), GTK, libadwaita and GStreamer (LGPL).
 FFmpeg is built from the official sources, the rest comes from the Ubuntu 24.04 packages:
 the corresponding sources are listed in [TERZE-PARTI.md](TERZE-PARTI.md).

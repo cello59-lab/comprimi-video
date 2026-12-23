@@ -34,6 +34,13 @@ dal menu principale (☰ → Lingua / Language).
   per tutti i file, oppure a mano per un singolo file. I sottotitoli di testo finiscono
   nell'MP4; con quelli a immagine (PGS dei Blu-ray, VobSub dei DVD) il risultato è un MKV.
 - **Capovolge in orizzontale** (immagine specchiata) i video che ne hanno bisogno.
+- **Conserva la data di ripresa** e quella del file, così gli archivi di foto e video
+  (Immich, Google Foto…) mettono il risultato nel giorno giusto.
+- **Rispetta l'HDR**: con HEVC e AV1 lo mantiene a 10 bit, con H.264 lo converte in SDR.
+- **Non perde gli omonimi**: due `DSC_0001.MOV` di cartelle diverse diventano `… .mp4` e `… (2).mp4`.
+- **Ricomprime** un file già fatto con altre impostazioni, senza sovrascrivere il primo risultato.
+- **Avvisa se il risultato non è più piccolo** dell'originale o, se vuoi, lo scarta da solo.
+- **Tiene sveglio il PC** finché la compressione non è finita.
 - **Rinomina il file in uscita**, se vuoi, al posto del nome automatico.
 - **Al termine** può non fare niente, chiudersi o spegnere il PC (con 60 secondi per annullare).
 - **Lavora in serie** su più file o su intere cartelle, anche trascinandoli nella finestra
@@ -97,6 +104,8 @@ comprimi-video --cli --codec av1 --risoluzione 1080 --fps 30 ~/Video/gara/
 comprimi-video --cli --taglia 0:00-0:30 --taglia 9:10-9:50 partita.mp4
 comprimi-video --cli --tracce-audio ita,eng --sottotitoli ita film.mkv
 comprimi-video --cli --capovolgi video.mp4   # immagine specchiata
+comprimi-video --cli --rifai --qualita 28 video.mp4      # di nuovo, con un numero nel nome
+comprimi-video --cli --scarta-piu-grandi ~/Video/gara/   # tiene solo i risultati più piccoli
 comprimi-video --cli --encoder libx265 video.mp4   # forza un encoder
 comprimi-video --aiuto                       # tutte le opzioni
 ```
@@ -124,7 +133,7 @@ I testi dell'interfaccia sono scritti in italiano nel codice; le traduzioni ingl
 ### Costruire l'AppImage
 
 Lo script [`pacchetto/crea-appimage.sh`](pacchetto/crea-appimage.sh) costruisce l'AppImage
-da zero; in testa elenca i pacchetti necessari. FFmpeg (8.1.3) viene compilato dai sorgenti
+da zero; in testa elenca i pacchetti necessari. FFmpeg (8.1.4) viene compilato dai sorgenti
 ufficiali con [`pacchetto/compila-ffmpeg.sh`](pacchetto/compila-ffmpeg.sh), lanciato
 automaticamente la prima volta. Va lanciato su Ubuntu 24.04 e usa
 [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) e
@@ -148,6 +157,6 @@ Comprimi Video è software libero, distribuito secondo la
 [GNU General Public License versione 3 o successiva](LICENSE).
 
 L'AppImage contiene programmi e librerie di terze parti con le loro licenze,
-tra cui FFmpeg 8.1.3 (compilato con x264 e x265, quindi GPL), GTK, libadwaita e GStreamer (LGPL).
+tra cui FFmpeg 8.1.4 (compilato con x264 e x265, quindi GPL), GTK, libadwaita e GStreamer (LGPL).
 FFmpeg è compilato dai sorgenti ufficiali, il resto proviene dai pacchetti di Ubuntu 24.04:
 i sorgenti corrispondenti sono indicati in [TERZE-PARTI.md](TERZE-PARTI.md).
