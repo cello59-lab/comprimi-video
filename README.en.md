@@ -43,6 +43,7 @@ it follows the system language and can be changed from the main menu (☰ → Li
 - **Keeps the PC awake** until the compression is over.
 - **Renames the output file**, if you like, instead of the automatic name.
 - **When done** it can do nothing, quit, or shut down the PC (with 60 seconds to cancel).
+- **Never touches the originals**: it always creates a new file.
 - **Works in batches** on many files or whole folders, also by dragging them into the window
   or with "Open with" from the file manager.
 - **Takes care of the audio**: it copies it as it is, or re-encodes it to AAC
@@ -75,11 +76,26 @@ there is nothing else to install.
 - Linux x86_64 with **glibc 2.39 or newer**: Ubuntu 24.04 and later,
   Linux Mint 22 and later, Debian 13, Fedora 40 and later.
 - For GPU compression, the card drivers:
-  - **AMD and Intel**: VA-API drivers (usually already there; on Ubuntu `mesa-va-drivers`
-    for AMD, `intel-media-va-driver` for Intel);
+  - **AMD**: `mesa-va-drivers`, usually already there;
+  - **Intel**: `intel-media-va-driver` (`intel-media-driver` on Fedora), which may be missing even
+    if the card works: on Ubuntu, Mint and Debian install it with
+    `sudo apt install intel-media-va-driver`;
   - **NVIDIA**: the proprietary driver (NVENC is not available with the free *nouveau* driver).
 
 Without a usable GPU the compression runs on the CPU: it always works, just more slowly.
+
+### Tested cards
+
+| Card | H.264 | HEVC | AV1 | Status |
+|---|---|---|---|---|
+| AMD Radeon RX 7600 | ✓ | ✓ | ✓ | used for development |
+| Intel UHD Graphics 730 | ✓ | ✓ | CPU | detection succeeded, compression tested in HEVC |
+| NVIDIA | ? | ? | ? | **testers wanted** |
+
+Do you have another card, especially an NVIDIA one? You can help by running the app with `--detect`,
+compressing a short video and reporting the result in an [issue](https://github.com/cello59-lab/comprimi-video/issues).
+Tests on iPhone and Mac are welcome too: HEVC files in MP4 carry the tag they require,
+but I have no Apple devices to check it.
 
 ## Usage
 
@@ -135,7 +151,7 @@ The source code and its comments are in Italian. The English texts of the interf
 The script [`pacchetto/crea-appimage.sh`](pacchetto/crea-appimage.sh) builds the AppImage
 from scratch; the packages it needs are listed at its top. FFmpeg (8.1.4) is built from the official
 sources with [`pacchetto/compila-ffmpeg.sh`](pacchetto/compila-ffmpeg.sh), started
-automatically the first time. It must run on Ubuntu 24.04 and uses
+automatically the first time and when the required version changes. It must run on Ubuntu 24.04 and uses
 [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) and
 [appimagetool](https://github.com/AppImage/appimagetool):
 
