@@ -88,6 +88,12 @@
   </supports>
 
   <releases>
+    <release version="0.11.1" date="2026-12-27">
+      <description>
+        <p>Intel graphics: the low-power encoding mode is now used when the normal one is not available, as with the free driver shipped by Ubuntu and Debian, and the report says clearly when the driver is missing. The window title shows the app version.</p>
+        <p xml:lang="it">Schede Intel: quando la codifica normale non è disponibile, come con il driver libero di Ubuntu e Debian, viene usata quella a basso consumo, e il resoconto dice chiaramente quando manca il driver. Il titolo della finestra mostra la versione dell'app.</p>
+      </description>
+    </release>
     <release version="0.11.0" date="2026-12-23">
       <description>
         <p>Videos with the same name from different folders are no longer skipped: the second one gets a number. The recording date is kept, HEVC files now open on iPhone and Mac, and HDR videos stay HDR (HEVC, AV1) or are converted to SDR (H.264).</p>

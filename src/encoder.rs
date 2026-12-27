@@ -51,6 +51,7 @@ impl Famiglia {
 
 #[derive(Debug)]
 pub struct DefEncoder {
+    /// Nome nell'app: come in ffmpeg, più «_lp» per la modalità a basso consumo
     pub nome: &'static str,
     pub codec: Codec,
     pub famiglia: Famiglia,
@@ -65,6 +66,12 @@ pub const ENCODER: &[DefEncoder] = &[
     DefEncoder { nome: "h264_vaapi", codec: Codec::H264, famiglia: Famiglia::Vaapi, preferenza: 0 },
     DefEncoder { nome: "hevc_vaapi", codec: Codec::Hevc, famiglia: Famiglia::Vaapi, preferenza: 0 },
     DefEncoder { nome: "av1_vaapi", codec: Codec::Av1, famiglia: Famiglia::Vaapi, preferenza: 0 },
+    // Le schede Intel hanno due modi di codificare: quello normale usa anche programmi eseguiti
+    // dalla scheda, che nel driver libero di Ubuntu e Debian spesso mancano; quello a basso
+    // consumo è tutto in hardware. ffmpeg non passa da solo dal primo al secondo.
+    DefEncoder { nome: "h264_vaapi_lp", codec: Codec::H264, famiglia: Famiglia::Vaapi, preferenza: 1 },
+    DefEncoder { nome: "hevc_vaapi_lp", codec: Codec::Hevc, famiglia: Famiglia::Vaapi, preferenza: 1 },
+    DefEncoder { nome: "av1_vaapi_lp", codec: Codec::Av1, famiglia: Famiglia::Vaapi, preferenza: 1 },
     DefEncoder { nome: "libx264", codec: Codec::H264, famiglia: Famiglia::Software, preferenza: 0 },
     DefEncoder { nome: "libx265", codec: Codec::Hevc, famiglia: Famiglia::Software, preferenza: 0 },
     DefEncoder { nome: "libsvtav1", codec: Codec::Av1, famiglia: Famiglia::Software, preferenza: 0 },
@@ -82,6 +89,29 @@ fn scala(q: u8, massimo: u32) -> String {
 }
 
 impl DefEncoder {
+    /// Il nome dell'encoder in ffmpeg.
+    pub fn nome_ffmpeg(&self) -> &'static str {
+        self.nome.strip_suffix("_lp").unwrap_or(self.nome)
+    }
+
+    pub fn basso_consumo(&self) -> bool {
+        self.nome.ends_with("_lp")
+    }
+
+    /// La variante a basso consumo di questo encoder, se esiste.
+    pub fn variante_lp(&self) -> Option<&'static DefEncoder> {
+        ENCODER.iter().find(|d| d.basso_consumo() && !self.basso_consumo() && d.nome_ffmpeg() == self.nome)
+    }
+
+    /// «-c:v …», con l'eventuale modalità a basso consumo.
+    pub fn argomenti_encoder(&self) -> Vec<String> {
+        let mut a = vec!["-c:v".to_string(), self.nome_ffmpeg().to_string()];
+        if self.basso_consumo() {
+            a.extend(["-low_power".to_string(), "1".to_string()]);
+        }
+        a
+    }
+
     /// Opzioni da mettere PRIMA di `-i` (scelta del dispositivo).
     pub fn argomenti_dispositivo(&self, nodo: Option<&str>) -> Vec<String> {
         match (self.famiglia, nodo) {
@@ -123,7 +153,7 @@ impl DefEncoder {
     /// NB: l'equivalenza fra le scale va tarata con prove reali nella fase del nucleo.
     pub fn argomenti_qualita(&self, q: u8) -> Vec<String> {
         let q51 = q.min(51).to_string();
-        let v: Vec<&str> = match (self.famiglia, self.nome) {
+        let v: Vec<&str> = match (self.famiglia, self.nome_ffmpeg()) {
             (Famiglia::Vaapi, "av1_vaapi") => return vec!["-global_quality".into(), scala(q, 255)],
             (Famiglia::Vaapi, _) => return vec!["-global_quality".into(), q51],
             (Famiglia::Nvenc, _) => {
@@ -173,6 +203,16 @@ mod test {
             cerca("libsvtav1").unwrap().argomenti_qualita(51),
             ["-preset", "8", "-crf", "63"]
         );
+    }
+
+    #[test]
+    fn basso_consumo() {
+        let n = cerca("hevc_vaapi").unwrap();
+        assert_eq!(n.argomenti_encoder(), ["-c:v", "hevc_vaapi"]);
+        let lp = n.variante_lp().unwrap();
+        assert_eq!(lp.argomenti_encoder(), ["-c:v", "hevc_vaapi", "-low_power", "1"]);
+        assert!(lp.variante_lp().is_none() && cerca("libx264").unwrap().variante_lp().is_none());
+        assert_eq!(cerca("av1_vaapi_lp").unwrap().argomenti_qualita(32), ["-global_quality", "160"]);
     }
 
     #[test]

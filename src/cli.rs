@@ -249,7 +249,8 @@ fn scegli_backend(a: &Argomenti, r: &rileva::Rilevamento) -> Result<Backend, Str
     if let Some(p) = r
         .prove
         .iter()
-        .filter(|p| p.encoder == nome && (nodo.is_none() || gpu_nodo(p) == nodo))
+        // «hevc_vaapi» vale anche se qui funziona solo nella modalità a basso consumo
+        .filter(|p| (p.encoder == nome || p.encoder.strip_suffix("_lp") == Some(nome)) && (nodo.is_none() || gpu_nodo(p) == nodo))
         .min_by_key(|p| p.esito != rileva::Esito::Funziona)
     {
         if p.esito != rileva::Esito::Funziona {

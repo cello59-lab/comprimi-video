@@ -766,8 +766,7 @@ pub fn pianifica_con(
         ricodifica.iter_mut().for_each(|r| *r = true); // l'audio tagliato non si può copiare
     }
 
-    a.push("-c:v".into());
-    a.push(b.encoder.nome.into());
+    a.extend(b.encoder.argomenti_encoder());
     a.extend(b.encoder.argomenti_qualita(o.qualita));
     if b.capacita.hvc1 && !mkv {
         a.extend(b.encoder.argomenti_hvc1());

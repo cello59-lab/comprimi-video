@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 
 const VALIDITA_S: u64 = 30 * 24 * 3600;
 
-const CARTELLE_DRIVER_VA: &[&str] = &[
+pub const CARTELLE_DRIVER_VA: &[&str] = &[
     "/usr/lib/x86_64-linux-gnu/dri",
     "/usr/lib64/dri",
     "/usr/lib/dri",

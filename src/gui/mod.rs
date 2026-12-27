@@ -324,7 +324,7 @@ impl Finestra {
 
         let win = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Comprimi Video")
+            .title(format!("Comprimi Video {VERSIONE}"))
             .default_width(cfg.get("larghezza").and_then(|v| v.as_i64()).unwrap_or(1240) as i32)
             .default_height(cfg.get("altezza").and_then(|v| v.as_i64()).unwrap_or(820) as i32)
             .build();

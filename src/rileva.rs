@@ -2,7 +2,7 @@
 //! pochi fotogrammi di prova. Solo così si sa cosa funziona davvero su questa macchina.
 
 use crate::cache;
-use crate::i18n::{t, tf};
+use crate::i18n::{da_tradurre, t, tf};
 use crate::encoder::{Codec, DefEncoder, Famiglia, ENCODER};
 use crate::ffmpeg::{self, InfoFfmpeg};
 use crate::gpu::{self, Gpu, Produttore};
@@ -120,14 +120,14 @@ pub fn rileva(ff: Option<InfoFfmpeg>, gpu: Vec<Gpu>, impronta: String, avanzamen
             if famiglia == Famiglia::Nvenc && gpu[..i].iter().any(|h| h.produttore == Produttore::Nvidia) {
                 continue;
             }
-            for d in ENCODER.iter().filter(|d| d.famiglia == famiglia) {
+            for d in ENCODER.iter().filter(|d| d.famiglia == famiglia && !d.basso_consumo()) {
                 let ostacolo = ostacolo(ff, d, g);
-                prove.push(esegui_o_salta(ff, d, Some(i), g.nodo.as_deref(), ostacolo, mostra));
+                prove.push(esegui_o_salta(ff, d, Some((i, g)), ostacolo, mostra));
             }
         }
         for d in ENCODER.iter().filter(|d| d.famiglia == Famiglia::Software) {
             let ostacolo = (!ff.ha_encoder(d.nome)).then_some(Esito::NonIncluso);
-            prove.push(esegui_o_salta(ff, d, None, None, ostacolo, mostra));
+            prove.push(esegui_o_salta(ff, d, None, ostacolo, mostra));
         }
     }
     if mostra {
@@ -168,29 +168,65 @@ fn ostacolo(ff: &InfoFfmpeg, d: &DefEncoder, g: &Gpu) -> Option<Esito> {
 
 fn esegui_o_salta(
     ff: &InfoFfmpeg,
-    d: &DefEncoder,
-    gpu: Option<usize>,
-    nodo: Option<&str>,
+    d: &'static DefEncoder,
+    gpu: Option<(usize, &Gpu)>,
     ostacolo: Option<Esito>,
     mostra: bool,
 ) -> Prova {
-    let (esito, durata_ms, allineamento) = match ostacolo {
-        Some(e) => (e, 0, None),
+    let (d, (esito, durata_ms, allineamento)) = match ostacolo {
+        Some(e) => (d, (e, 0, None)),
         None => {
             if mostra {
                 eprint!("\r\x1b[K{}", tf("Provo {}…", &[&d.nome]));
             }
-            esegui_prova(&ff.percorso, d, nodo)
+            prova_con_varianti(&ff.percorso, d, gpu.map(|(_, g)| g))
         }
     };
     Prova {
         encoder: d.nome.into(),
         codec: d.codec,
         famiglia: d.famiglia,
-        gpu,
+        gpu: gpu.map(|(i, _)| i),
         esito,
         durata_ms,
         allineamento,
+    }
+}
+
+type Risultato = (Esito, u64, Option<(u32, u32)>);
+
+/// Prova l'encoder e, se è VAAPI e non funziona, anche la sua modalità a basso consumo.
+/// Restituisce quello dei due che funziona; se non va nessuno, il motivo più utile.
+fn prova_con_varianti(ffmpeg: &str, d: &'static DefEncoder, g: Option<&Gpu>) -> (&'static DefEncoder, Risultato) {
+    let nodo = g.and_then(|g| g.nodo.as_deref());
+    let mut r = esegui_prova(ffmpeg, d, nodo);
+    let Esito::NonFunziona(motivo) = &r.0 else { return (d, r) };
+    if motivo == t(DRIVER_VA) {
+        // il driver non parte: la variante fallirebbe allo stesso modo
+        if g.is_some_and(|g| g.produttore == Produttore::Intel) {
+            r.0 = Esito::NonFunziona(t(motivo_intel(crate::cache::CARTELLE_DRIVER_VA)).into());
+        }
+        return (d, r);
+    }
+    let Some(lp) = d.variante_lp() else { return (d, r) };
+    let r_lp = esegui_prova(ffmpeg, lp, nodo);
+    match &r_lp.0 {
+        Esito::Funziona => (lp, r_lp),
+        // la modalità c'è ma si blocca su altro: è l'indizio più utile
+        Esito::NonFunziona(m) if motivo == t(NON_SUPPORTATO) && m != motivo => (lp, r_lp),
+        _ => (d, r),
+    }
+}
+
+/// Perché il driver VAAPI di una scheda Intel non parte: manca, oppure c'è ma non funziona?
+fn motivo_intel(cartelle: &[&str]) -> &'static str {
+    let presente = cartelle
+        .iter()
+        .any(|c| ["iHD_drv_video.so", "i965_drv_video.so"].iter().any(|f| Path::new(c).join(f).exists()));
+    if presente {
+        da_tradurre("il driver video Intel è installato ma non parte")
+    } else {
+        da_tradurre("manca il driver video Intel: installa intel-media-va-driver (su Fedora intel-media-driver)")
     }
 }
 
@@ -228,8 +264,7 @@ pub fn comando_prova_misura(
     a.push("-an".into());
     a.push("-vf".into());
     a.push(d.filtro_finale(dieci_bit).into());
-    a.push("-c:v".into());
-    a.push(d.nome.into());
+    a.extend(d.argomenti_encoder());
     a.extend(d.argomenti_qualita(30));
     match uscita {
         Some(p) => {
@@ -277,8 +312,8 @@ fn file_di_prova(d: &DefEncoder, estensione: &str) -> std::path::PathBuf {
 /// L'HEVC di questo encoder si vede bene in un MP4 con l'etichetta «hvc1» (quella che vuole Apple)?
 ///
 /// Con «hvc1» ffmpeg toglie dai fotogrammi la descrizione del video e resta solo quella messa
-/// nel contenitore. Se non è quella giusta (vedi `argomenti_hvc1`) il video verrebbe decodificato male: si codificano pochi fotogrammi, si
-/// decodificano e si confrontano con gli originali. Nel dubbio la risposta è no.
+/// nel contenitore. Se non è quella giusta (vedi `argomenti_hvc1`) il video verrebbe
+/// decodificato male: si codificano pochi fotogrammi, si decodificano e si confrontano con gli originali. Nel dubbio la risposta è no.
 pub fn prova_hvc1(ffmpeg: &str, d: &DefEncoder, nodo: Option<&str>, (w, h): (u32, u32), dieci_bit: bool) -> bool {
     let file = file_di_prova(d, "mp4");
     let mut a = comando_prova_misura(d, nodo, None, (w, h), 10, dieci_bit);
@@ -425,12 +460,15 @@ fn esegui_comando(ffmpeg: &str, argomenti: Vec<String>) -> (Esito, u64) {
     (esito, ms)
 }
 
+const NON_SUPPORTATO: &str = da_tradurre("la scheda non supporta la codifica in questo formato");
+const DRIVER_VA: &str = da_tradurre("driver VAAPI mancante o non funzionante (es. mesa-va-drivers, intel-media-va-driver)");
+
 /// Traduce gli errori di ffmpeg più comuni in una spiegazione comprensibile.
 pub fn spiega(stderr: &str) -> String {
     let basso = stderr.to_lowercase();
     let c = |s: &str| basso.contains(s);
     if c("no usable encoding profile") || c("no usable encoding entrypoint") || c("entrypoint not supported") {
-        return t("la scheda non supporta la codifica in questo formato").into();
+        return t(NON_SUPPORTATO).into();
     }
     if c("required nvenc api version") || c("driver does not support") {
         return t("driver NVIDIA troppo vecchio per questo ffmpeg").into();
@@ -442,7 +480,7 @@ pub fn spiega(stderr: &str) -> String {
         return t("la scheda NVIDIA non supporta questo formato").into();
     }
     if c("failed to initialise vaapi") || c("vainitialize failed") || c("va_openDriver".to_lowercase().as_str()) {
-        return t("driver VAAPI mancante o non funzionante (es. mesa-va-drivers, intel-media-va-driver)").into();
+        return t(DRIVER_VA).into();
     }
     if c("permission denied") {
         return t("permesso negato sul dispositivo (gruppo «render»)").into();
@@ -504,6 +542,60 @@ mod test {
         }
         assert!(!prova_hvc1("/inesistente/ffmpeg", d, None, (854, 480), false));
         assert_eq!(prova_dimensioni("/inesistente/ffmpeg", d, None, (854, 480), false), None);
+    }
+
+    /// Un ffmpeg finto che si comporta come il driver libero di Intel: la modalità normale non
+    /// c'è, quella a basso consumo sì (tranne per l'AV1). Codifica davvero, ma con la CPU.
+    #[test]
+    fn intel_solo_basso_consumo() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(ff) = crate::ffmpeg::trova() else { return };
+        if !ff.ha_encoder("libx264") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("comprimi-video-intel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let finto = dir.join("ffmpeg");
+        let script = format!(
+            r#"#!/bin/bash
+case "$*" in
+  *driver_assente*) echo "Failed to initialise VAAPI connection: -1 (unknown libva error)." >&2; exit 1;;
+  *av1_vaapi*|*_vaapi\ -global*) echo "No usable encoding entrypoint found for profile X" >&2; exit 1;;
+esac
+a=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -vaapi_device|-low_power|-global_quality) shift;;
+    *_vaapi) a+=(libx264 -preset ultrafast);;
+    format=nv12,hwupload) a+=(format=yuv420p);;
+    *) a+=("$1");;
+  esac
+  shift
+done
+exec "{}" "${{a[@]}}"
+"#,
+            ff.percorso
+        );
+        std::fs::write(&finto, script).unwrap();
+        std::fs::set_permissions(&finto, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let f = finto.to_string_lossy().into_owned();
+        let mut g = scheda(Produttore::Intel);
+        g.nodo = Some("/dev/dri/renderD128".into());
+
+        let (d, r) = prova_con_varianti(&f, cerca("hevc_vaapi").unwrap(), Some(&g));
+        assert_eq!((d.nome, r.0), ("hevc_vaapi_lp", Esito::Funziona));
+        let (d, r) = prova_con_varianti(&f, cerca("av1_vaapi").unwrap(), Some(&g));
+        assert_eq!((d.nome, r.0), ("av1_vaapi", Esito::NonFunziona(t(NON_SUPPORTATO).into())));
+        g.nodo = Some("driver_assente".into());
+        let (d, r) = prova_con_varianti(&f, cerca("hevc_vaapi").unwrap(), Some(&g));
+        assert_eq!(d.nome, "hevc_vaapi");
+        assert!(matches!(&r.0, Esito::NonFunziona(m) if m.contains("driver video Intel")), "{:?}", r.0);
+
+        let c = dir.to_string_lossy().into_owned();
+        assert!(motivo_intel(&[&c]).starts_with("manca"));
+        std::fs::write(dir.join("iHD_drv_video.so"), "").unwrap();
+        assert!(motivo_intel(&[&c]).contains("non parte"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

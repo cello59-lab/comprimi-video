@@ -266,4 +266,6 @@ pub const TESTI: &[(&str, &str)] = &[
     ("Comprimere di nuovo?", "Compress again?"),
     ("Tutti i file della lista sono già stati elaborati. Puoi rifarli con le impostazioni attuali: i risultati precedenti restano, quelli nuovi prendono un numero nel nome.", "All the files in the list have already been processed. You can redo them with the current settings: the previous results stay, the new ones get a number in their name."),
     ("Comprimi di nuovo", "Compress again"),
+    ("il driver video Intel è installato ma non parte", "the Intel video driver is installed but does not start"),
+    ("manca il driver video Intel: installa intel-media-va-driver (su Fedora intel-media-driver)", "the Intel video driver is missing: install intel-media-va-driver (on Fedora intel-media-driver)"),
 ];
